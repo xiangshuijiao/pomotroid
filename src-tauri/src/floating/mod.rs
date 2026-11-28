@@ -68,17 +68,20 @@ pub fn sync(app: &AppHandle, settings: &Settings, main_in_background: bool) {
     let _ = win.set_size(tauri::LogicalSize::new(size, size));
     let _ = win.set_always_on_top(settings.floating_ball_always_on_top);
 
-    let should_show = match settings.floating_ball_show_mode.as_str() {
-        "always" => true,
-        _ => main_in_background,
-    };
-
-    if should_show {
-        let _ = win.show();
-    } else {
-        let _ = win.hide();
+        if should_show(&settings.floating_ball_show_mode, main_in_background) {
+            let _ = win.show();
+        } else {
+            let _ = win.hide();
+        }
     }
-}
+
+    /// 悬浮球是否应显示：`always` 模式恒显示，其余模式只在主窗口处于后台时显示。
+    pub fn should_show(show_mode: &str, main_in_background: bool) -> bool {
+        match show_mode {
+            "always" => true,
+            _ => main_in_background,
+        }
+    }
 
 /// 主窗口是否处于「后台」：隐藏、最小化或未聚焦。
 pub fn main_in_background(app: &AppHandle) -> bool {
@@ -135,5 +138,30 @@ pub fn focus_main(app: &AppHandle) {
         let _ = main.show();
         let _ = main.unminimize();
         let _ = main.set_focus();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn always_mode_shows_regardless_of_main_window_state() {
+        assert!(should_show("always", false));
+        assert!(should_show("always", true));
+    }
+
+    #[test]
+    fn background_mode_follows_main_window_state() {
+        assert!(!should_show("background", false));
+        assert!(should_show("background", true));
+    }
+
+    #[test]
+    fn unknown_mode_falls_back_to_background_behaviour() {
+        assert!(!should_show("", false));
+        assert!(should_show("", true));
+        assert!(!should_show("bogus", false));
+        assert!(should_show("bogus", true));
     }
 }
