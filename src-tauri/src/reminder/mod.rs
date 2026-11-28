@@ -57,6 +57,8 @@ struct ActiveReminder {
     work_ended_at: Instant,
     popup_count: u32,
     saved_window: Option<SavedWindow>,
+    /// 用户点「稍后」后置 false：遮罩收起，但提醒窗口期继续。
+    visible: bool,
 }
 
 pub struct ReminderState {
@@ -184,6 +186,7 @@ pub fn on_work_completed(app: &AppHandle, settings: &Settings) {
             work_ended_at: Instant::now(),
             popup_count: 1,
             saved_window: saved,
+            visible: true,
         };
         let payload = build_payload(&active, settings, settings.reminder_initial_strong);
         inner.active = Some(active);
@@ -232,6 +235,7 @@ fn schedule_next_popup(app: AppHandle, generation: u64) {
                     return;
                 };
                 active.popup_count += 1;
+                active.visible = true;
                 build_payload(active, &s, true)
             };
 
@@ -241,8 +245,25 @@ fn schedule_next_popup(app: AppHandle, generation: u64) {
         .ok();
 }
 
-/// 关闭提醒并还原窗口。
+/// 用户点「稍后」：收起遮罩并还原窗口，但提醒窗口期继续，下一次定时仍会弹出。
 pub fn dismiss(app: &AppHandle) {
+    let Some(state) = app.try_state::<ReminderState>() else {
+        return;
+    };
+    let saved = {
+        let mut inner = state.inner.lock().unwrap();
+        let Some(active) = inner.active.as_mut() else {
+            return;
+        };
+        active.visible = false;
+        active.saved_window.take()
+    };
+    restore_window(app, saved);
+    let _ = app.emit("reminder:hide", ());
+}
+
+/// 结束整个提醒窗口期（用户真正开始/重置下一轮时）。
+pub fn end(app: &AppHandle) {
     let Some(state) = app.try_state::<ReminderState>() else {
         return;
     };
@@ -255,15 +276,15 @@ pub fn dismiss(app: &AppHandle) {
     let _ = app.emit("reminder:hide", ());
 }
 
-/// 用户从提醒里直接开始下一个番茄：关闭提醒并立即开始工作段。
+/// 用户从提醒里直接开始下一个番茄：结束提醒窗口期并立即开始工作段。
 pub fn start_next_work(app: &AppHandle) {
-    dismiss(app);
+    end(app);
     if let Some(timer) = app.try_state::<crate::timer::TimerController>() {
         timer.force_start_work();
     }
 }
 
-/// 供前端刷新后恢复提醒 UI。
+/// 供前端刷新后恢复提醒 UI（仅在遮罩当前可见时带 payload）。
 pub fn snapshot(app: &AppHandle) -> ReminderSnapshot {
     let empty = ReminderSnapshot {
         active: false,
@@ -281,6 +302,8 @@ pub fn snapshot(app: &AppHandle) -> ReminderSnapshot {
     };
     ReminderSnapshot {
         active: true,
-        payload: Some(build_payload(active, &s, s.reminder_initial_strong)),
+        payload: active
+            .visible
+            .then(|| build_payload(active, &s, s.reminder_initial_strong)),
     }
 }

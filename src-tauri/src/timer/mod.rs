@@ -47,6 +47,8 @@ pub struct TimerSnapshot {
 struct TimerShared {
     elapsed_secs: u32,
     is_running: bool,
+    /// 用户从强提醒里要求「立刻开始下一个番茄」；跨过休息段后仍要生效。
+    force_work: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -82,6 +84,7 @@ impl TimerController {
         let shared = Arc::new(Mutex::new(TimerShared {
             elapsed_secs: 0,
             is_running: false,
+            force_work: false,
         }));
 
         // Clone handles for the event-listener thread.
@@ -178,8 +181,9 @@ impl TimerController {
 
     /// 强提醒里点「开始下一个番茄」：立即开始工作段。
     ///
-    /// 若当前轮次不是工作段（例如还在休息），先跳到工作段再开始；
-    /// 若已经在工作段，则直接 Start（引擎处于 Idle 时从 0 开始）。
+    /// 若当前轮次不是工作段（例如还在休息），先跳到工作段并标记 `force_work`，
+    /// 让下一轮不受「必须手动开始」的约束直接启动；若已经在工作段，则直接
+    /// Start（引擎处于 Idle 时从 0 开始）。
     pub fn force_start_work(&self) {
         let is_work = {
             let seq = self.sequence.lock().unwrap();
@@ -187,6 +191,7 @@ impl TimerController {
         };
         if !is_work {
             log::info!("[timer] force start work: skipping current break");
+            self.shared.lock().unwrap().force_work = true;
             self.engine.send(TimerCommand::Skip);
             return;
         }
@@ -265,8 +270,16 @@ fn listen_events(
             TimerEvent::Started { total_secs } => {
                 log::info!("[timer] started total={total_secs}s");
                 shared.lock().unwrap().is_running = true;
-                // 用户开始新一轮：结束强提醒窗口期
-                crate::reminder::dismiss(&app);
+                // 只有真正开始下一个番茄才结束提醒窗口期。
+                // 休息自动开始时也走这个事件，若在这里无条件结束提醒，
+                // 「结束后每 N 分钟强提醒」会在休息开始那一刻就被取消。
+                let starting_work = {
+                    let seq = sequence.lock().unwrap();
+                    seq.current_round == RoundType::Work
+                };
+                if starting_work {
+                    crate::reminder::end(&app);
+                }
                 let _ = app.emit("timer:started", serde_json::json!({ "total_secs": total_secs }));
                 if let Some(ws) = app.try_state::<Arc<WsState>>() {
                     websocket::broadcast_started(&ws, total_secs);
@@ -408,10 +421,20 @@ fn listen_events(
                     let s = settings.lock().unwrap();
                     s.reminder_enabled && s.reminder_require_manual_work
                 };
-                let should_auto = match next_round {
-                    RoundType::Work => auto_start_work && !require_manual_work,
-                    _ => auto_start_break,
+                // 用户已从强提醒里明确要求立即开始：跳过休息时也照办。
+                let forced_work = {
+                    let mut s = shared.lock().unwrap();
+                    let forced = s.force_work && next_round == RoundType::Work;
+                    if forced {
+                        s.force_work = false;
+                    }
+                    forced
                 };
+                let should_auto = forced_work
+                    || match next_round {
+                        RoundType::Work => auto_start_work && !require_manual_work,
+                        _ => auto_start_break,
+                    };
                 if should_auto {
                     log::debug!("[timer] auto-starting {}", next_round.as_str());
                     engine.send(TimerCommand::Start);
@@ -475,12 +498,13 @@ fn listen_events(
                 // Abandon the active session (leave DB row as-is).
                 current_session_id = None;
                 // 用户主动重置：结束强提醒窗口期
-                crate::reminder::dismiss(&app);
+                crate::reminder::end(&app);
 
                 {
                     let mut s = shared.lock().unwrap();
                     s.elapsed_secs = 0;
                     s.is_running = false;
+                    s.force_work = false;
                 }
                 let snapshot = build_snapshot(&sequence, &settings, &shared);
                 let _ = app.emit("timer:reset", snapshot);

@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Pomotroid — 浏览器预览</title>
+    <script src="/preview/mock.js?host"></script>
+    <style>
+      :root {
+        color-scheme: dark;
+        --focus: #ff4e4d;
+        --short: #05ec8c;
+        --long: #0bbddb;
+        --bg: #1b2030;
+        --panel: #232a3d;
+        --fg: #eef2fb;
+        --muted: #94a2bd;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: radial-gradient(circle at 20% 0%, #2a3550, var(--bg) 60%);
+        color: var(--fg);
+        font:
+          14px/1.6 'Segoe UI',
+          'Microsoft YaHei',
+          system-ui,
+          sans-serif;
+        min-height: 100vh;
+      }
+      header {
+        padding: 28px 32px 12px;
+      }
+      h1 {
+        margin: 0 0 6px;
+        font-size: 22px;
+        letter-spacing: 0.02em;
+      }
+      header p {
+        margin: 0;
+        color: var(--muted);
+      }
+      nav {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        padding: 16px 32px 0;
+      }
+      nav a {
+        padding: 8px 16px;
+        border-radius: 999px;
+        background: var(--panel);
+        color: var(--fg);
+        text-decoration: none;
+        border: 1px solid #3a4560;
+        font-size: 13px;
+      }
+      nav a:hover {
+        border-color: var(--focus);
+      }
+      main {
+        display: grid;
+        gap: 22px;
+        padding: 22px 32px 48px;
+      }
+      section {
+        background: var(--panel);
+        border: 1px solid #333d55;
+        border-radius: 16px;
+        padding: 20px 22px;
+      }
+      section h2 {
+        margin: 0 0 4px;
+        font-size: 15px;
+      }
+      section p.hint {
+        margin: 0 0 16px;
+        color: var(--muted);
+        font-size: 12.5px;
+      }
+      .row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 18px;
+        align-items: flex-start;
+      }
+      .desktop {
+        position: relative;
+        width: 100%;
+        max-width: 620px;
+        height: 300px;
+        border-radius: 14px;
+        overflow: hidden;
+        background:
+          radial-gradient(circle at 75% 25%, #4a5f8f55, transparent 55%),
+          linear-gradient(140deg, #10182b, #24304a 55%, #3a2a3f);
+        border: 1px solid #3d4864;
+      }
+      .desktop::after {
+        content: '模拟桌面 · 悬浮球窗口是透明无边框的';
+        position: absolute;
+        left: 14px;
+        bottom: 10px;
+        font-size: 11.5px;
+        color: #ffffff59;
+      }
+      #ball-frame {
+        position: absolute;
+        right: 26px;
+        bottom: 26px;
+        border: 0;
+        background: transparent;
+        border-radius: 50%;
+        overflow: hidden;
+      }
+      .controls {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        min-width: 240px;
+      }
+      .controls label {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 12.5px;
+        color: var(--muted);
+      }
+      .controls input[type='range'] {
+        flex: 1;
+        accent-color: var(--short);
+      }
+      .seg {
+        display: flex;
+        gap: 6px;
+      }
+      .seg button {
+        padding: 6px 12px;
+        border-radius: 8px;
+        border: 1px solid #3d4864;
+        background: #1a2133;
+        color: var(--fg);
+        cursor: pointer;
+        font-size: 12.5px;
+      }
+      .seg button[aria-pressed='true'] {
+        border-color: var(--short);
+        color: var(--short);
+      }
+      .app-frame {
+        width: 380px;
+        height: 520px;
+        border: 1px solid #3d4864;
+        border-radius: 12px;
+        background: #2f384b;
+      }
+      code {
+        background: #10182b;
+        padding: 1px 6px;
+        border-radius: 5px;
+        font-size: 12px;
+      }
+      ul {
+        margin: 0;
+        padding-left: 20px;
+        color: var(--muted);
+        font-size: 12.5px;
+      }
+      ul li {
+        margin: 4px 0;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>🍅 Pomotroid 浏览器预览</h1>
+      <p>
+        真实前端代码 + Tauri IPC 模拟。计时器按 <code>speed</code> 倍速运行，默认 60×（25 分钟番茄 ≈
+        25 秒）。
+      </p>
+    </header>
+
+    <nav>
+      <a href="/?speed=60" target="_blank">主窗口（含番茄结束提醒）</a>
+      <a href="/floating?speed=60" target="_blank">悬浮球（独立页）</a>
+      <a href="/settings?speed=60" target="_blank">设置 · 悬浮球选项</a>
+      <a href="/stats?speed=60" target="_blank">统计热图</a>
+    </nav>
+
+    <main>
+      <section>
+        <h2>悬浮球：外观、尺寸、透明度、环形进度</h2>
+        <p class="hint">
+          下面是按真实尺寸渲染的悬浮球窗口（透明、无边框）。鼠标移上去会出现操作条：开始/暂停、跳过、打开主窗口、设置。
+        </p>
+        <div class="row">
+          <div class="desktop">
+            <iframe
+              id="ball-frame"
+              src="/floating?speed=60"
+              width="120"
+              height="120"
+              title="floating ball"
+            ></iframe>
+          </div>
+          <div class="controls">
+            <div class="seg" id="size-seg">
+              <button data-size="72" aria-pressed="false">72 px</button>
+              <button data-size="120" aria-pressed="true">120 px</button>
+              <button data-size="240" aria-pressed="false">240 px</button>
+            </div>
+            <label>
+              透明度
+              <input id="opacity" type="range" min="20" max="100" value="90" />
+              <span id="opacity-val">90%</span>
+            </label>
+            <ul>
+              <li>进度环颜色随阶段变化：专注红 / 短休绿 / 长休蓝</li>
+              <li>透明度设置项：<code>floating_ball_opacity</code></li>
+              <li>尺寸设置项：<code>floating_ball_size</code></li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <h2>主窗口 + 番茄结束强提醒</h2>
+        <p class="hint">
+          等计时走完（默认 25
+          秒）或点跳过，就会弹出全屏置顶提醒；点「稍后」可以看再提醒倒计时。提醒期间下一个番茄不会自动开始。
+        </p>
+        <div class="row">
+          <iframe class="app-frame" id="main-frame" src="/?speed=60" title="main window"></iframe>
+          <div class="controls">
+            <ul>
+              <li>首个提醒：<code>reminder_initial_strong</code> 决定重/轻提醒</li>
+              <li>
+                再提醒间隔：<code>reminder_interval_mins</code>（默认 10 分钟，预览按倍速压缩）
+              </li>
+              <li>
+                自动收起：<code>reminder_auto_dismiss</code> /
+                <code>reminder_auto_dismiss_secs</code>
+              </li>
+              <li>必须手动开始：<code>reminder_require_manual_work</code></li>
+            </ul>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script>
+      const host = window.__POMOTROID_HOST__;
+      const topFrame = document.getElementById('ball-frame');
+      const mainFrame = document.getElementById('main-frame');
+      const opacity = document.getElementById('opacity');
+      const opacityVal = document.getElementById('opacity-val');
+
+      function setSize(size) {
+        topFrame.width = size;
+        topFrame.height = size;
+        for (const btn of document.querySelectorAll('#size-seg button')) {
+          btn.setAttribute('aria-pressed', String(Number(btn.dataset.size) === size));
+        }
+      }
+
+      function setOpacity(percent) {
+        opacityVal.textContent = `${percent}%`;
+        // Drives the shared backend, which broadcasts settings:changed to the
+        // main window and the floating ball alike — same as the real app.
+        mainFrame.contentWindow.__TAURI_INTERNALS__.invoke('settings_set', {
+          key: 'floating_ball_opacity',
+          value: String(percent),
+        });
+      }
+
+      document.getElementById('size-seg').addEventListener('click', (e) => {
+        const btn = e.target.closest('button');
+        if (btn) setSize(Number(btn.dataset.size));
+      });
+
+      opacity.addEventListener('input', () => setOpacity(Number(opacity.value)));
+      void host;
+    </script>
+  </body>
+</html>

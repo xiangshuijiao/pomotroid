@@ -401,7 +401,7 @@ pub fn reminder_get_state(app: AppHandle) -> ReminderSnapshot {
     reminder::snapshot(&app)
 }
 
-/// 关闭提醒并还原窗口（用户点「稍后」）。
+/// 收起提醒遮罩（用户点「稍后」），再提醒定时继续有效。
 #[tauri::command]
 pub fn reminder_dismiss(app: AppHandle) {
     reminder::dismiss(&app);
