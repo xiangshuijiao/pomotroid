@@ -25,7 +25,8 @@
         "visible": false
       }
     ],
-    "security": {
+            "macOSPrivateApi": true,
+            "security": {
       "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; media-src 'self'"
     }
   },
