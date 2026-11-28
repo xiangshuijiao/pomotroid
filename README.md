@@ -125,6 +125,23 @@ npm run tauri dev
 npm run tauri build
 ```
 
+### Browser preview
+
+`npm run preview:app` serves the production frontend with a Tauri IPC mock, so
+the UI (including the end-of-focus reminder and the floating ball) can be
+exercised in a browser. No Rust build and no code signing are involved, which
+makes it the quickest way to check behaviour on a machine where Smart App
+Control blocks unsigned binaries.
+
+```bash
+npm run build
+npm run preview:app   # then open http://127.0.0.1:4321/preview/
+```
+
+The preview runs an accelerated timer (`?speed=60` means one real second equals
+60 timer seconds) and hosts a single shared backend, so the main window and the
+floating ball stay in sync the way the two desktop windows do.
+
 ### Localization
 
 UI strings live in `src/messages/<locale>.json` (en, es, fr, de, ja, zh, pt, tr). The compiled output in `src/paraglide/` is generated at build time and is not committed to the repository.
