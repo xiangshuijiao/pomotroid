@@ -2,6 +2,7 @@ pub mod audio;
 pub mod commands;
 pub mod db;
 pub mod notifications;
+pub mod reminder;
 pub mod settings;
 pub mod shortcuts;
 pub mod themes;
@@ -24,6 +25,7 @@ use commands::{
     audio_clear_custom, audio_get_custom_info, audio_set_custom,
     get_log_dir, open_log_dir,
     notification_show,
+    reminder_dismiss, reminder_get_state, reminder_start_next_work,
     settings_get, settings_reset_defaults, settings_set,
     shortcuts_reload,
     sessions_clear,
@@ -99,6 +101,10 @@ pub fn run() {
                 let conn = db.lock().unwrap();
                 settings::load(&conn).expect("failed to load settings")
             };
+            // 共享设置句柄：Timer / Reminder / 命令层共用同一份内存副本
+            let settings_state: settings::SettingsState =
+                Arc::new(std::sync::Mutex::new(initial_settings.clone()));
+            app.manage(Arc::clone(&settings_state));
 
             // Apply the persisted log level before any further setup.
             if initial_settings.verbose_logging {
@@ -130,6 +136,9 @@ pub fn run() {
             }
 
             // --- Timer controller (needs settings + AppHandle + TrayState + DB) ---
+            // 强提醒状态需先于计时线程注册，避免首个事件读不到
+            app.manage(reminder::ReminderState::new());
+
             let timer = timer::TimerController::new(
                 app.handle().clone(),
                 initial_settings.clone(),
@@ -394,6 +403,10 @@ pub fn run() {
             audio_get_custom_info,
             // Notifications
             notification_show,
+            // Reminder
+            reminder_get_state,
+            reminder_dismiss,
+            reminder_start_next_work,
             // Diagnostics
             open_log_dir,
             get_log_dir,

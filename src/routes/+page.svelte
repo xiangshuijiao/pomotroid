@@ -3,6 +3,7 @@
   import { onMount } from 'svelte';
   import Titlebar from '$lib/components/Titlebar.svelte';
   import Timer from '$lib/components/Timer.svelte';
+  import ReminderOverlay from '$lib/components/ReminderOverlay.svelte';
   import { getSettings, getThemes, onSettingsChanged, onThemesChanged } from '$lib/ipc';
   import { settings } from '$lib/stores/settings';
   import { applyTheme } from '$lib/stores/theme';
@@ -184,6 +185,7 @@
   <main class:compact={isCompact}>
     <Timer {isCompact} {uiScale} />
   </main>
+  <ReminderOverlay />
 </div>
 
 <style>

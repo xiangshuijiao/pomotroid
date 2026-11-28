@@ -56,6 +56,30 @@ export interface Settings {
   local_shortcut_volume_up: string;
   local_shortcut_mute: string;
   local_shortcut_fullscreen: string;
+  // --- 番茄结束强提醒 ---
+  reminder_enabled: boolean;
+  reminder_interval_mins: number;
+  reminder_fullscreen: boolean;
+  reminder_initial_strong: boolean;
+  reminder_auto_dismiss: boolean;
+  reminder_auto_dismiss_secs: number;
+  reminder_require_manual_work: boolean;
+}
+
+/** 番茄结束强提醒的弹出载荷（Rust `ReminderPayload`）。 */
+export interface ReminderPayload {
+  strong: boolean;
+  fullscreen: boolean;
+  popup_count: number;
+  interval_secs: number;
+  elapsed_secs: number;
+  auto_dismiss_secs: number | null;
+}
+
+/** 返回给前端的提醒状态（Rust `ReminderSnapshot`）。 */
+export interface ReminderSnapshot {
+  active: boolean;
+  payload: ReminderPayload | null;
 }
 
 /** Returned by `check_update` — describes an available update. */

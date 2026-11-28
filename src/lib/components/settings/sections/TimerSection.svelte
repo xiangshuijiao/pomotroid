@@ -18,6 +18,31 @@
   let workEdit = $state<string | null>(null);
   let shortEdit = $state<string | null>(null);
   let longEdit = $state<string | null>(null);
+  // 强提醒：再弹间隔 / 自动收起秒数
+  let intervalEdit = $state<string | null>(null);
+  let dismissEdit = $state<string | null>(null);
+
+  async function commitInterval(raw: string | null, el: HTMLInputElement) {
+    const parsed = raw === null ? NaN : parseInt(raw.trim(), 10);
+    if (isNaN(parsed)) {
+      el.value = String($settings.reminder_interval_mins);
+      return;
+    }
+    const clamped = Math.max(1, Math.min(60, parsed));
+    await handleChange('reminder_interval_mins', clamped);
+    el.value = String(clamped);
+  }
+
+  async function commitDismissSecs(raw: string | null, el: HTMLInputElement) {
+    const parsed = raw === null ? NaN : parseInt(raw.trim(), 10);
+    if (isNaN(parsed)) {
+      el.value = String($settings.reminder_auto_dismiss_secs);
+      return;
+    }
+    const clamped = Math.max(3, Math.min(120, parsed));
+    await handleChange('reminder_auto_dismiss_secs', clamped);
+    el.value = String(clamped);
+  }
 
   /** Parse MM:SS or bare integer minutes. Returns total seconds, or null on failure. */
   function parseMMSS(input: string): number | null {
@@ -309,12 +334,162 @@
     checked={$settings.dial_countdown}
     onclick={() => toggle('dial_countdown', $settings.dial_countdown)}
   />
+
+  <!-- 番茄结束强提醒 -->
+  <div class="group-title">{m.reminder_group_title()}</div>
+  <SettingsToggle
+    label={m.reminder_toggle_enabled()}
+    description={m.reminder_toggle_enabled_desc()}
+    checked={$settings.reminder_enabled}
+    onclick={() => toggle('reminder_enabled', $settings.reminder_enabled)}
+  />
+  <div class="slider-row" class:disabled={!$settings.reminder_enabled}>
+    <div class="slider-meta">
+      <span class="slider-label">{m.reminder_interval_label()}</span>
+      <input
+        class="slider-value"
+        type="text"
+        value={intervalEdit ?? String($settings.reminder_interval_mins)}
+        disabled={!$settings.reminder_enabled}
+        onfocus={(e) => {
+          intervalEdit = (e.target as HTMLInputElement).value;
+          (e.target as HTMLInputElement).select();
+        }}
+        oninput={(e) => {
+          intervalEdit = (e.target as HTMLInputElement).value;
+        }}
+        onblur={async (e) => {
+          await commitInterval(intervalEdit, e.target as HTMLInputElement);
+          intervalEdit = null;
+        }}
+        onkeydown={async (e) => {
+          if (e.key === 'Enter') {
+            await commitInterval(intervalEdit, e.target as HTMLInputElement);
+            intervalEdit = null;
+            (e.target as HTMLInputElement).blur();
+          } else if (e.key === 'Escape') {
+            intervalEdit = null;
+            (e.target as HTMLInputElement).value = String($settings.reminder_interval_mins);
+            (e.target as HTMLInputElement).blur();
+          }
+        }}
+      />
+    </div>
+    <div class="slider-wrap">
+      <input
+        type="range"
+        min="1"
+        max="60"
+        step="1"
+        value={$settings.reminder_interval_mins}
+        class="slider"
+        disabled={!$settings.reminder_enabled}
+        oninput={(e) =>
+          handleChange('reminder_interval_mins', (e.target as HTMLInputElement).valueAsNumber)}
+      />
+      <div
+        class="bar"
+        style="width: {barWidth($settings.reminder_interval_mins, 1, 60)}"
+      ></div>
+    </div>
+  </div>
+  <SettingsToggle
+    label={m.reminder_toggle_fullscreen()}
+    description={m.reminder_toggle_fullscreen_desc()}
+    checked={$settings.reminder_fullscreen}
+    onclick={() => toggle('reminder_fullscreen', $settings.reminder_fullscreen)}
+  />
+  <SettingsToggle
+    label={m.reminder_toggle_initial_strong()}
+    description={m.reminder_toggle_initial_strong_desc()}
+    checked={$settings.reminder_initial_strong}
+    onclick={() => toggle('reminder_initial_strong', $settings.reminder_initial_strong)}
+  />
+  <SettingsToggle
+    label={m.reminder_toggle_auto_dismiss()}
+    description={m.reminder_toggle_auto_dismiss_desc()}
+    checked={$settings.reminder_auto_dismiss}
+    onclick={() => toggle('reminder_auto_dismiss', $settings.reminder_auto_dismiss)}
+  />
+  <div class="slider-row" class:disabled={!$settings.reminder_auto_dismiss}>
+    <div class="slider-meta">
+      <span class="slider-label">{m.reminder_auto_dismiss_label()}</span>
+      <input
+        class="slider-value"
+        type="text"
+        value={dismissEdit ?? String($settings.reminder_auto_dismiss_secs)}
+        disabled={!$settings.reminder_auto_dismiss}
+        onfocus={(e) => {
+          dismissEdit = (e.target as HTMLInputElement).value;
+          (e.target as HTMLInputElement).select();
+        }}
+        oninput={(e) => {
+          dismissEdit = (e.target as HTMLInputElement).value;
+        }}
+        onblur={async (e) => {
+          await commitDismissSecs(dismissEdit, e.target as HTMLInputElement);
+          dismissEdit = null;
+        }}
+        onkeydown={async (e) => {
+          if (e.key === 'Enter') {
+            await commitDismissSecs(dismissEdit, e.target as HTMLInputElement);
+            dismissEdit = null;
+            (e.target as HTMLInputElement).blur();
+          } else if (e.key === 'Escape') {
+            dismissEdit = null;
+            (e.target as HTMLInputElement).value = String($settings.reminder_auto_dismiss_secs);
+            (e.target as HTMLInputElement).blur();
+          }
+        }}
+      />
+    </div>
+    <div class="slider-wrap">
+      <input
+        type="range"
+        min="3"
+        max="120"
+        step="1"
+        value={$settings.reminder_auto_dismiss_secs}
+        class="slider"
+        disabled={!$settings.reminder_auto_dismiss}
+        oninput={(e) =>
+          handleChange('reminder_auto_dismiss_secs', (e.target as HTMLInputElement).valueAsNumber)}
+      />
+      <div
+        class="bar"
+        style="width: {barWidth($settings.reminder_auto_dismiss_secs, 3, 120)}"
+      ></div>
+    </div>
+  </div>
+  <SettingsToggle
+    label={m.reminder_toggle_manual_work()}
+    description={m.reminder_toggle_manual_work_desc()}
+    checked={$settings.reminder_require_manual_work}
+    onclick={() =>
+      toggle('reminder_require_manual_work', $settings.reminder_require_manual_work)}
+  />
 </div>
 
 <style>
   .section {
     display: flex;
     flex-direction: column;
+  }
+
+  .group-title {
+    padding: 16px 20px 8px;
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--color-foreground-darker, var(--color-foreground));
+    opacity: 0.7;
+    border-bottom: 1px solid var(--color-separator);
+  }
+
+  .slider-row.disabled {
+    opacity: 0.45;
+    pointer-events: none;
   }
 
   .slider-row {

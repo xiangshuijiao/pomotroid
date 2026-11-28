@@ -39,4 +39,12 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("local_shortcut_volume_up", "ArrowUp"),
     ("local_shortcut_mute", "m"),
     ("local_shortcut_fullscreen", "F11"),
+    // 番茄结束强提醒
+    ("reminder_enabled", "true"),
+    ("reminder_interval_mins", "10"),
+    ("reminder_fullscreen", "true"),
+    ("reminder_initial_strong", "true"),
+    ("reminder_auto_dismiss", "false"),
+    ("reminder_auto_dismiss_secs", "15"),
+    ("reminder_require_manual_work", "true"),
 ];

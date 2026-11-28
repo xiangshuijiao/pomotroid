@@ -176,6 +176,24 @@ impl TimerController {
         self.engine.send(TimerCommand::Reconfigure { duration_secs: duration });
     }
 
+    /// 强提醒里点「开始下一个番茄」：立即开始工作段。
+    ///
+    /// 若当前轮次不是工作段（例如还在休息），先跳到工作段再开始；
+    /// 若已经在工作段，则直接 Start（引擎处于 Idle 时从 0 开始）。
+    pub fn force_start_work(&self) {
+        let is_work = {
+            let seq = self.sequence.lock().unwrap();
+            seq.current_round == RoundType::Work
+        };
+        if !is_work {
+            log::info!("[timer] force start work: skipping current break");
+            self.engine.send(TimerCommand::Skip);
+            return;
+        }
+        log::info!("[timer] force start work");
+        self.engine.send(TimerCommand::Start);
+    }
+
     // --- Query ---
 
     pub fn get_snapshot(&self) -> TimerSnapshot {
@@ -247,6 +265,8 @@ fn listen_events(
             TimerEvent::Started { total_secs } => {
                 log::info!("[timer] started total={total_secs}s");
                 shared.lock().unwrap().is_running = true;
+                // 用户开始新一轮：结束强提醒窗口期
+                crate::reminder::dismiss(&app);
                 let _ = app.emit("timer:started", serde_json::json!({ "total_secs": total_secs }));
                 if let Some(ws) = app.try_state::<Arc<WsState>>() {
                     websocket::broadcast_started(&ws, total_secs);
@@ -383,8 +403,13 @@ fn listen_events(
                 }
 
                 // Auto-start if configured.
+                // 强提醒开启时，下一个番茄必须手动开始（建立「该工作了」的行为关联）。
+                let require_manual_work = {
+                    let s = settings.lock().unwrap();
+                    s.reminder_enabled && s.reminder_require_manual_work
+                };
                 let should_auto = match next_round {
-                    RoundType::Work => auto_start_work,
+                    RoundType::Work => auto_start_work && !require_manual_work,
                     _ => auto_start_break,
                 };
                 if should_auto {
@@ -395,6 +420,12 @@ fn listen_events(
                     // Reset the tray menu to "Start" so it doesn't keep showing
                     // "Pause" from the round that just completed.
                     tray::update_menu_items(&tray, false, false);
+                }
+
+                // 工作段自然结束（非手动跳过）：触发结束强提醒。
+                if completed_round == RoundType::Work.as_str() && !was_skipped {
+                    let s = settings.lock().unwrap().clone();
+                    crate::reminder::on_work_completed(&app, &s);
                 }
             }
 
@@ -443,6 +474,8 @@ fn listen_events(
                 log::debug!("[timer] idle");
                 // Abandon the active session (leave DB row as-is).
                 current_session_id = None;
+                // 用户主动重置：结束强提醒窗口期
+                crate::reminder::dismiss(&app);
 
                 {
                     let mut s = shared.lock().unwrap();

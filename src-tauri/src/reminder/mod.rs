@@ -1,0 +1,286 @@
+//! 番茄结束强提醒。
+//!
+//! 工作段自然结束后：
+//! 1. 立即弹一次提醒（可配置为重提醒=全屏置顶，或轻提醒=仅拉到前台）；
+//! 2. 之后每隔 N 分钟把主窗口最大化/全屏置顶再弹一次，直到用户手动开始下一个番茄；
+//! 3. 休息可以自动开始，但下一个番茄永远需要手动点击。
+//!
+//! 窗口状态在第一次弹出前保存，提醒结束时还原（迷你窗尺寸/位置/置顶都要还回去）。
+
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize};
+
+use crate::settings::{Settings, SettingsState};
+
+// ---------------------------------------------------------------------------
+// 对外事件载荷
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReminderPayload {
+    /// true：重提醒（全屏/最大化 + 置顶）；false：轻提醒（仅拉到前台）
+    pub strong: bool,
+    pub fullscreen: bool,
+    /// 本次提醒已弹出次数（含刚结束那一次）
+    pub popup_count: u32,
+    /// 再弹间隔（秒）
+    pub interval_secs: u32,
+    /// 距离番茄结束已过秒数
+    pub elapsed_secs: u32,
+    /// 轻提醒自动收起秒数；None 表示不自动收起
+    pub auto_dismiss_secs: Option<u32>,
+}
+
+/// 供前端刷新后恢复提醒 UI。
+#[derive(Debug, Clone, Serialize)]
+pub struct ReminderSnapshot {
+    pub active: bool,
+    pub payload: Option<ReminderPayload>,
+}
+
+// ---------------------------------------------------------------------------
+// 内部状态
+// ---------------------------------------------------------------------------
+
+struct SavedWindow {
+    fullscreen: bool,
+    maximized: bool,
+    always_on_top: bool,
+    size: PhysicalSize<u32>,
+    position: PhysicalPosition<i32>,
+}
+
+struct ActiveReminder {
+    work_ended_at: Instant,
+    popup_count: u32,
+    saved_window: Option<SavedWindow>,
+}
+
+pub struct ReminderState {
+    inner: Mutex<Inner>,
+}
+
+struct Inner {
+    /// 每次开始/结束提醒都自增，用于让旧的定时线程失效
+    generation: u64,
+    active: Option<ActiveReminder>,
+}
+
+impl ReminderState {
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(Inner {
+                generation: 0,
+                active: None,
+            }),
+        }
+    }
+}
+
+impl Default for ReminderState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 窗口呈现 / 还原
+// ---------------------------------------------------------------------------
+
+fn capture_window(app: &AppHandle) -> Option<SavedWindow> {
+    let window = app.get_webview_window("main")?;
+    Some(SavedWindow {
+        fullscreen: window.is_fullscreen().unwrap_or(false),
+        maximized: window.is_maximized().unwrap_or(false),
+        always_on_top: window.is_always_on_top().unwrap_or(false),
+        size: window.inner_size().ok()?,
+        position: window.outer_position().ok()?,
+    })
+}
+
+/// 把主窗口拉到前台。`strong` 为 true 时额外置顶并最大化/全屏。
+fn present_window(app: &AppHandle, strong: bool, fullscreen: bool) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if strong {
+        let _ = window.set_always_on_top(true);
+    }
+    let _ = window.unminimize();
+    let _ = window.show();
+    if strong {
+        if fullscreen {
+            let _ = window.set_fullscreen(true);
+        } else {
+            let _ = window.maximize();
+        }
+    }
+    let _ = window.set_focus();
+}
+
+fn restore_window(app: &AppHandle, saved: Option<SavedWindow>) {
+    let Some(saved) = saved else { return };
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if saved.fullscreen {
+        let _ = window.set_fullscreen(true);
+    } else {
+        let _ = window.set_fullscreen(false);
+        if saved.maximized {
+            let _ = window.maximize();
+        } else {
+            let _ = window.unmaximize();
+            let _ = window.set_size(saved.size);
+            let _ = window.set_position(saved.position);
+        }
+    }
+    let _ = window.set_always_on_top(saved.always_on_top);
+}
+
+// ---------------------------------------------------------------------------
+// 提醒生命周期
+// ---------------------------------------------------------------------------
+
+fn build_payload(active: &ActiveReminder, settings: &Settings, strong: bool) -> ReminderPayload {
+    ReminderPayload {
+        strong,
+        fullscreen: settings.reminder_fullscreen,
+        popup_count: active.popup_count,
+        interval_secs: settings.reminder_interval_mins.saturating_mul(60),
+        elapsed_secs: active.work_ended_at.elapsed().as_secs() as u32,
+        auto_dismiss_secs: if strong || !settings.reminder_auto_dismiss {
+            None
+        } else {
+            Some(settings.reminder_auto_dismiss_secs.max(1))
+        },
+    }
+}
+
+fn current_settings(app: &AppHandle) -> Option<Settings> {
+    app.try_state::<SettingsState>()
+        .map(|s| s.lock().unwrap().clone())
+}
+
+/// 工作段自然结束：立即弹一次，并开始定时再弹。
+pub fn on_work_completed(app: &AppHandle, settings: &Settings) {
+    if !settings.reminder_enabled {
+        return;
+    }
+    let Some(state) = app.try_state::<ReminderState>() else {
+        return;
+    };
+
+    let (generation, payload) = {
+        let mut inner = state.inner.lock().unwrap();
+        inner.generation += 1;
+        let generation = inner.generation;
+
+        let saved = capture_window(app);
+        let active = ActiveReminder {
+            work_ended_at: Instant::now(),
+            popup_count: 1,
+            saved_window: saved,
+        };
+        let payload = build_payload(&active, settings, settings.reminder_initial_strong);
+        inner.active = Some(active);
+        (generation, payload)
+    };
+
+    present_window(app, payload.strong, payload.fullscreen);
+    let _ = app.emit("reminder:show", payload);
+
+    schedule_next_popup(app.clone(), generation);
+}
+
+/// 定时再弹：每隔 `reminder_interval_mins` 分钟把窗口拉回前台。
+fn schedule_next_popup(app: AppHandle, generation: u64) {
+    std::thread::Builder::new()
+        .name("reminder-timer".to_string())
+        .spawn(move || loop {
+            let interval = {
+                let Some(state) = app.try_state::<ReminderState>() else {
+                    return;
+                };
+                let inner = state.inner.lock().unwrap();
+                if inner.generation != generation || inner.active.is_none() {
+                    return;
+                }
+                let Some(s) = current_settings(&app) else {
+                    return;
+                };
+                Duration::from_secs(s.reminder_interval_mins.max(1) as u64 * 60)
+            };
+
+            std::thread::sleep(interval);
+
+            let payload = {
+                let Some(state) = app.try_state::<ReminderState>() else {
+                    return;
+                };
+                let mut inner = state.inner.lock().unwrap();
+                if inner.generation != generation {
+                    return;
+                }
+                let Some(s) = current_settings(&app) else {
+                    return;
+                };
+                let Some(active) = inner.active.as_mut() else {
+                    return;
+                };
+                active.popup_count += 1;
+                build_payload(active, &s, true)
+            };
+
+            present_window(&app, true, payload.fullscreen);
+            let _ = app.emit("reminder:show", payload);
+        })
+        .ok();
+}
+
+/// 关闭提醒并还原窗口。
+pub fn dismiss(app: &AppHandle) {
+    let Some(state) = app.try_state::<ReminderState>() else {
+        return;
+    };
+    let saved = {
+        let mut inner = state.inner.lock().unwrap();
+        inner.generation += 1;
+        inner.active.take().and_then(|a| a.saved_window)
+    };
+    restore_window(app, saved);
+    let _ = app.emit("reminder:hide", ());
+}
+
+/// 用户从提醒里直接开始下一个番茄：关闭提醒并立即开始工作段。
+pub fn start_next_work(app: &AppHandle) {
+    dismiss(app);
+    if let Some(timer) = app.try_state::<crate::timer::TimerController>() {
+        timer.force_start_work();
+    }
+}
+
+/// 供前端刷新后恢复提醒 UI。
+pub fn snapshot(app: &AppHandle) -> ReminderSnapshot {
+    let empty = ReminderSnapshot {
+        active: false,
+        payload: None,
+    };
+    let Some(state) = app.try_state::<ReminderState>() else {
+        return empty;
+    };
+    let inner = state.inner.lock().unwrap();
+    let Some(active) = inner.active.as_ref() else {
+        return empty;
+    };
+    let Some(s) = current_settings(app) else {
+        return empty;
+    };
+    ReminderSnapshot {
+        active: true,
+        payload: Some(build_payload(active, &s, s.reminder_initial_strong)),
+    }
+}

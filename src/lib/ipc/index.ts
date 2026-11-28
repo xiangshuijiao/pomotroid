@@ -12,6 +12,8 @@ import type {
   DetailedStats,
   HeatmapStats,
   UpdateInfo,
+  ReminderPayload,
+  ReminderSnapshot,
 } from '$lib/types';
 
 // --- Timer commands ---
@@ -44,6 +46,17 @@ export const notificationShow = (title: string, body: string) =>
 
 export const setWindowVisibility = (visible: boolean) =>
   invoke<void>('window_set_visibility', { visible });
+
+// --- Reminder commands（番茄结束强提醒） ---
+
+/** 当前提醒状态（刷新后恢复遮罩用）。 */
+export const getReminderState = () => invoke<ReminderSnapshot>('reminder_get_state');
+
+/** 关闭提醒并还原窗口。 */
+export const reminderDismiss = () => invoke<void>('reminder_dismiss');
+
+/** 从提醒里直接开始下一个番茄。 */
+export const reminderStartNextWork = () => invoke<void>('reminder_start_next_work');
 
 // --- Audio commands ---
 
@@ -132,3 +145,9 @@ export const onThemesChanged = (cb: (themes: Theme[]) => void): Promise<Unlisten
 
 export const onSessionsCleared = (cb: () => void): Promise<UnlistenFn> =>
   listen<void>('sessions:cleared', () => cb());
+
+export const onReminderShow = (cb: (payload: ReminderPayload) => void): Promise<UnlistenFn> =>
+  listen<ReminderPayload>('reminder:show', (e) => cb(e.payload));
+
+export const onReminderHide = (cb: () => void): Promise<UnlistenFn> =>
+  listen<void>('reminder:hide', () => cb());

@@ -3,6 +3,10 @@ pub mod defaults;
 use rusqlite::{params, Connection, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+/// 全局共享的设置句柄（Timer / Reminder / 命令层共用同一份内存副本）。
+pub type SettingsState = Arc<Mutex<Settings>>;
 
 /// All user-configurable settings, fully typed.
 ///
@@ -65,6 +69,21 @@ pub struct Settings {
     pub window_width: Option<u32>,
     /// Last known window height (physical pixels). `None` = use OS default.
     pub window_height: Option<u32>,
+    // --- 番茄结束强提醒 ---
+    /// 总开关：番茄结束后弹提醒并定时再弹。
+    pub reminder_enabled: bool,
+    /// 番茄结束后每隔多少分钟再弹一次。
+    pub reminder_interval_mins: u32,
+    /// true：全屏；false：仅最大化。
+    pub reminder_fullscreen: bool,
+    /// 刚结束时也用重提醒（全屏置顶）；false 则只把窗口拉到前台。
+    pub reminder_initial_strong: bool,
+    /// 刚结束的轻提醒是否自动收起（重提醒永远需要手动关）。
+    pub reminder_auto_dismiss: bool,
+    /// 轻提醒自动收起的秒数。
+    pub reminder_auto_dismiss_secs: u32,
+    /// 下一个番茄必须手动开始（覆盖 auto_start_work）。
+    pub reminder_require_manual_work: bool,
 }
 
 impl Default for Settings {
@@ -124,6 +143,13 @@ impl Default for Settings {
             window_y: None,
             window_width: None,
             window_height: None,
+            reminder_enabled: true,
+            reminder_interval_mins: 10,
+            reminder_fullscreen: true,
+            reminder_initial_strong: true,
+            reminder_auto_dismiss: false,
+            reminder_auto_dismiss_secs: 15,
+            reminder_require_manual_work: true,
         }
     }
 }
@@ -249,6 +275,27 @@ pub fn load(conn: &Connection) -> Result<Settings> {
         window_y: parse_opt_i32(&map, "window_y"),
         window_width: parse_opt_u32(&map, "window_width"),
         window_height: parse_opt_u32(&map, "window_height"),
+        reminder_enabled: parse_bool(&map, "reminder_enabled", d.reminder_enabled),
+        reminder_interval_mins: parse_u32(&map, "reminder_interval_mins", d.reminder_interval_mins)
+            .max(1),
+        reminder_fullscreen: parse_bool(&map, "reminder_fullscreen", d.reminder_fullscreen),
+        reminder_initial_strong: parse_bool(
+            &map,
+            "reminder_initial_strong",
+            d.reminder_initial_strong,
+        ),
+        reminder_auto_dismiss: parse_bool(&map, "reminder_auto_dismiss", d.reminder_auto_dismiss),
+        reminder_auto_dismiss_secs: parse_u32(
+            &map,
+            "reminder_auto_dismiss_secs",
+            d.reminder_auto_dismiss_secs,
+        )
+        .max(1),
+        reminder_require_manual_work: parse_bool(
+            &map,
+            "reminder_require_manual_work",
+            d.reminder_require_manual_work,
+        ),
     })
 }
 

@@ -10,6 +10,7 @@ use std::sync::Arc;
 use crate::audio::{self, AudioManager};
 use crate::notifications;
 use crate::db::{queries, DbState};
+use crate::reminder::{self, ReminderSnapshot};
 use crate::settings::{self, Settings};
 use crate::shortcuts;
 use crate::themes::{self, Theme};
@@ -115,6 +116,10 @@ pub fn settings_set(
 
     // Keep the timer engine in sync when time-related settings change.
     timer.apply_settings(new_settings.clone());
+    // 同步共享设置句柄，供强提醒定时线程读取最新配置
+    if let Some(state) = app.try_state::<crate::settings::SettingsState>() {
+        *state.lock().unwrap() = new_settings.clone();
+    }
 
     // Broadcast an updated snapshot so the frontend immediately reflects any
     // changed settings (round count, durations, etc.) regardless of timer
@@ -251,6 +256,9 @@ pub fn settings_reset_defaults(
     };
 
     timer.apply_settings(new_settings.clone());
+    if let Some(state) = app.try_state::<crate::settings::SettingsState>() {
+        *state.lock().unwrap() = new_settings.clone();
+    }
     *tray_state.countdown_mode.lock().unwrap() = new_settings.dial_countdown;
 
     // Broadcast a reset snapshot so the frontend dial and display reflect the
@@ -376,6 +384,28 @@ pub fn stats_get_heatmap(db: State<'_, DbState>) -> Result<HeatmapStats, String>
         total_hours: (raw.total_work_secs / 3600) as u32,
         longest_streak: streak.longest,
     })
+}
+
+// ---------------------------------------------------------------------------
+// CMD-06 — Reminder commands（番茄结束强提醒）
+// ---------------------------------------------------------------------------
+
+/// 当前提醒状态（前端刷新后据此恢复遮罩）。
+#[tauri::command]
+pub fn reminder_get_state(app: AppHandle) -> ReminderSnapshot {
+    reminder::snapshot(&app)
+}
+
+/// 关闭提醒并还原窗口（用户点「稍后」）。
+#[tauri::command]
+pub fn reminder_dismiss(app: AppHandle) {
+    reminder::dismiss(&app);
+}
+
+/// 从提醒里直接开始下一个番茄。
+#[tauri::command]
+pub fn reminder_start_next_work(app: AppHandle) {
+    reminder::start_next_work(&app);
 }
 
 // ---------------------------------------------------------------------------
