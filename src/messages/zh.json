@@ -170,5 +170,20 @@
   "reminder_stat_next": "下次弹出",
   "reminder_start_next": "开始下一个番茄",
   "reminder_later": "稍后（{mins} 分钟后再提醒）",
-  "reminder_hint": "休息可以自动开始，但下一个番茄必须由你亲手点开。"
+  "reminder_hint": "休息可以自动开始，但下一个番茄必须由你亲手点开。",
+  "floating_ball_group": "悬浮球",
+  "floating_ball_toggle_enabled": "显示悬浮球",
+  "floating_ball_toggle_enabled_desc": "主窗口在后台时，用一个置顶的小球展示环形进度与剩余时间。",
+  "floating_ball_opacity_label": "不透明度",
+  "floating_ball_size_label": "尺寸",
+  "floating_ball_toggle_aot": "始终置顶",
+  "floating_ball_toggle_aot_desc": "让悬浮球保持在其他窗口之上。",
+  "floating_ball_toggle_always_show": "始终显示",
+  "floating_ball_toggle_always_show_desc": "开启：主窗口在前台时也显示；关闭：仅主窗口在后台时显示。",
+  "floating_ball_label": "番茄悬浮球",
+  "floating_ball_start": "开始",
+  "floating_ball_pause": "暂停",
+  "floating_ball_skip": "跳过本轮",
+  "floating_ball_open": "打开主窗口",
+  "floating_ball_settings": "设置"
 }

@@ -297,6 +297,7 @@ pub fn create_tray(app: &AppHandle, state: &Arc<TrayState>) {
                             let _ = window.set_focus();
                         }
                     }
+                    crate::floating::sync_from_state(app, None);
                 }
             }
         })
@@ -324,6 +325,7 @@ pub fn create_tray(app: &AppHandle, state: &Arc<TrayState>) {
                         let _ = window.unminimize();
                         let _ = window.set_focus();
                     }
+                    crate::floating::sync_from_state(app, None);
                 }
                 "exit" => {
                     log::info!("[tray] exit");

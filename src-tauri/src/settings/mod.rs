@@ -84,6 +84,17 @@ pub struct Settings {
     pub reminder_auto_dismiss_secs: u32,
     /// 下一个番茄必须手动开始（覆盖 auto_start_work）。
     pub reminder_require_manual_work: bool,
+    // --- 悬浮球 ---
+    /// 是否启用悬浮球。
+    pub floating_ball_enabled: bool,
+    /// 悬浮球不透明度（20–100）。
+    pub floating_ball_opacity: u32,
+    /// 悬浮球直径（px，72–240）。
+    pub floating_ball_size: u32,
+    /// 悬浮球是否始终置顶。
+    pub floating_ball_always_on_top: bool,
+    /// 显示时机："background"（主窗口在后台时）| "always"。
+    pub floating_ball_show_mode: String,
 }
 
 impl Default for Settings {
@@ -150,6 +161,11 @@ impl Default for Settings {
             reminder_auto_dismiss: false,
             reminder_auto_dismiss_secs: 15,
             reminder_require_manual_work: true,
+            floating_ball_enabled: false,
+            floating_ball_opacity: 90,
+            floating_ball_size: 120,
+            floating_ball_always_on_top: true,
+            floating_ball_show_mode: "background".to_string(),
         }
     }
 }
@@ -296,6 +312,20 @@ pub fn load(conn: &Connection) -> Result<Settings> {
             "reminder_require_manual_work",
             d.reminder_require_manual_work,
         ),
+        floating_ball_enabled: parse_bool(&map, "floating_ball_enabled", d.floating_ball_enabled),
+        floating_ball_opacity: parse_u32(&map, "floating_ball_opacity", d.floating_ball_opacity)
+            .clamp(20, 100),
+        floating_ball_size: parse_u32(&map, "floating_ball_size", d.floating_ball_size)
+            .clamp(72, 240),
+        floating_ball_always_on_top: parse_bool(
+            &map,
+            "floating_ball_always_on_top",
+            d.floating_ball_always_on_top,
+        ),
+        floating_ball_show_mode: map
+            .get("floating_ball_show_mode")
+            .cloned()
+            .unwrap_or(d.floating_ball_show_mode),
     })
 }
 

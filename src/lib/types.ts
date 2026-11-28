@@ -64,6 +64,12 @@ export interface Settings {
   reminder_auto_dismiss: boolean;
   reminder_auto_dismiss_secs: number;
   reminder_require_manual_work: boolean;
+  // --- 悬浮球 ---
+  floating_ball_enabled: boolean;
+  floating_ball_opacity: number;
+  floating_ball_size: number;
+  floating_ball_always_on_top: boolean;
+  floating_ball_show_mode: string; // 'background' | 'always'
 }
 
 /** 番茄结束强提醒的弹出载荷（Rust `ReminderPayload`）。 */

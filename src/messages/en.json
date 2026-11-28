@@ -170,5 +170,20 @@
   "reminder_stat_next": "Next popup",
   "reminder_start_next": "Start next focus round",
   "reminder_later": "Later (remind me in {mins} min)",
-  "reminder_hint": "Breaks can start automatically, but the next focus round is always yours to start."
+  "reminder_hint": "Breaks can start automatically, but the next focus round is always yours to start.",
+  "floating_ball_group": "Floating Ball",
+  "floating_ball_toggle_enabled": "Show floating ball",
+  "floating_ball_toggle_enabled_desc": "A compact always-on-top ball showing the ring progress and remaining time while the main window is in the background.",
+  "floating_ball_opacity_label": "Opacity",
+  "floating_ball_size_label": "Size",
+  "floating_ball_toggle_aot": "Always on top",
+  "floating_ball_toggle_aot_desc": "Keep the ball above other windows.",
+  "floating_ball_toggle_always_show": "Always visible",
+  "floating_ball_toggle_always_show_desc": "On: show even when the main window is focused. Off: only when the main window is in the background.",
+  "floating_ball_label": "Pomodoro floating ball",
+  "floating_ball_start": "Start",
+  "floating_ball_pause": "Pause",
+  "floating_ball_skip": "Skip round",
+  "floating_ball_open": "Open main window",
+  "floating_ball_settings": "Settings"
 }

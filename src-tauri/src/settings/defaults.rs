@@ -47,4 +47,10 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("reminder_auto_dismiss", "false"),
     ("reminder_auto_dismiss_secs", "15"),
     ("reminder_require_manual_work", "true"),
+    // 悬浮球
+    ("floating_ball_enabled", "false"),
+    ("floating_ball_opacity", "90"),
+    ("floating_ball_size", "120"),
+    ("floating_ball_always_on_top", "true"),
+    ("floating_ball_show_mode", "background"),
 ];

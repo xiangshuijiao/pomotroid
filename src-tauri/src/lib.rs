@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod commands;
 pub mod db;
+pub mod floating;
 pub mod notifications;
 pub mod reminder;
 pub mod settings;
@@ -25,6 +26,7 @@ use commands::{
     audio_clear_custom, audio_get_custom_info, audio_set_custom,
     get_log_dir, open_log_dir,
     notification_show,
+    floating_ball_focus_main,
     reminder_dismiss, reminder_get_state, reminder_start_next_work,
     settings_get, settings_reset_defaults, settings_set,
     shortcuts_reload,
@@ -342,9 +344,11 @@ pub fn run() {
                         if hide {
                             api.prevent_close();
                             let _ = win_for_close.hide();
+                            // 主窗口隐藏到托盘：按「已在后台」同步悬浮球（若启用）
+                            crate::floating::sync_from_state(&app_for_close, Some(true));
                         } else {
                             // Main window is truly closing — close child windows if open.
-                            for label in ["settings", "stats"] {
+                            for label in ["settings", "stats", "floating"] {
                                 if let Some(win) = app_for_close.get_webview_window(label) {
                                     let _ = win.close();
                                 }
@@ -356,6 +360,15 @@ pub fn run() {
                             let _ = settings::save_setting(&conn, "window_x", &pos.x.to_string());
                             let _ = settings::save_setting(&conn, "window_y", &pos.y.to_string());
                         }
+                    }
+                    tauri::WindowEvent::Focused(focused) => {
+                        // 主窗口失焦/聚焦时同步悬浮球显隐（"background" 模式）。
+                        // 仅在主窗口可见时处理：启动阶段窗口尚未 show，
+                        // 或已隐藏到托盘（由 CloseRequested 分支处理）时不重复处理。
+                        if win_for_close.is_visible().unwrap_or(false) {
+                            crate::floating::sync_from_state(&app_for_close, None);
+                        }
+                        let _ = focused;
                     }
                     tauri::WindowEvent::Resized(size) => {
                         if let Ok(conn) = db_for_pos.lock() {
@@ -372,6 +385,12 @@ pub fn run() {
                     _ => {}
                 }
             });
+
+            // 悬浮球：启动时按设置初始化窗口。「始终显示」模式立即出现，
+            // 「仅后台显示」模式先建好窗口并隐藏，等主窗口失焦后由事件拉起。
+            if initial_settings.floating_ball_enabled {
+                crate::floating::sync(app.handle(), &initial_settings, false);
+            }
 
             Ok(())
         })
@@ -407,6 +426,8 @@ pub fn run() {
             reminder_get_state,
             reminder_dismiss,
             reminder_start_next_work,
+            // Floating ball
+            floating_ball_focus_main,
             // Diagnostics
             open_log_dir,
             get_log_dir,

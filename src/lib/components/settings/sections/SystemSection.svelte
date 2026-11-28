@@ -75,6 +75,17 @@
     settings.set(updated);
   }
 
+  async function handleChange(dbKey: string, rawValue: number | string) {
+    const updated = await setSetting(dbKey, String(rawValue));
+    settings.set(updated);
+  }
+
+  // 与浏览器原生 range thumb 中心对齐的填充宽度
+  function barWidth(val: number, min: number, max: number): string {
+    const frac = (val - min) / (max - min);
+    return `calc(${frac} * (100% - 14px) + 7px)`;
+  }
+
   async function handlePortBlur() {
     const port = parseInt(localPort, 10);
     if (!isNaN(port) && port >= 1024 && port <= 65535) {
@@ -237,6 +248,75 @@
     />
   {/if}
 
+  <div class="group-heading">{m.floating_ball_group()}</div>
+
+  <SettingsToggle
+    label={m.floating_ball_toggle_enabled()}
+    description={m.floating_ball_toggle_enabled_desc()}
+    checked={$settings.floating_ball_enabled}
+    onclick={() => toggle('floating_ball_enabled', $settings.floating_ball_enabled)}
+  />
+
+  {#if $settings.floating_ball_enabled}
+    <div class="slider-row">
+      <div class="slider-meta">
+        <span class="slider-label">{m.floating_ball_opacity_label()}</span>
+        <span class="slider-value slider-value--static">{$settings.floating_ball_opacity}%</span>
+      </div>
+      <div class="slider-wrap">
+        <input
+          type="range"
+          min="20"
+          max="100"
+          step="5"
+          value={$settings.floating_ball_opacity}
+          class="slider"
+          oninput={(e) =>
+            handleChange('floating_ball_opacity', (e.target as HTMLInputElement).valueAsNumber)}
+        />
+        <div class="bar" style="width: {barWidth($settings.floating_ball_opacity, 20, 100)}"></div>
+      </div>
+    </div>
+
+    <div class="slider-row">
+      <div class="slider-meta">
+        <span class="slider-label">{m.floating_ball_size_label()}</span>
+        <span class="slider-value slider-value--static">{$settings.floating_ball_size}px</span>
+      </div>
+      <div class="slider-wrap">
+        <input
+          type="range"
+          min="72"
+          max="240"
+          step="4"
+          value={$settings.floating_ball_size}
+          class="slider"
+          oninput={(e) =>
+            handleChange('floating_ball_size', (e.target as HTMLInputElement).valueAsNumber)}
+        />
+        <div class="bar" style="width: {barWidth($settings.floating_ball_size, 72, 240)}"></div>
+      </div>
+    </div>
+
+    <SettingsToggle
+      label={m.floating_ball_toggle_aot()}
+      description={m.floating_ball_toggle_aot_desc()}
+      checked={$settings.floating_ball_always_on_top}
+      onclick={() => toggle('floating_ball_always_on_top', $settings.floating_ball_always_on_top)}
+    />
+
+    <SettingsToggle
+      label={m.floating_ball_toggle_always_show()}
+      description={m.floating_ball_toggle_always_show_desc()}
+      checked={$settings.floating_ball_show_mode === 'always'}
+      onclick={() =>
+        handleChange(
+          'floating_ball_show_mode',
+          $settings.floating_ball_show_mode === 'always' ? 'background' : 'always'
+        )}
+    />
+  {/if}
+
   <div class="group-heading">{m.system_group_data()}</div>
 
   <div class="data-group">
@@ -287,6 +367,79 @@
     opacity: 0.6;
     margin: 0;
     padding: 16px 20px 6px;
+  }
+
+  /* 悬浮球滑块行（与 TimerSection 视觉一致） */
+  .slider-row {
+    padding: 14px 20px;
+    border-bottom: 1px solid var(--color-separator);
+  }
+
+  .slider-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    margin-bottom: 10px;
+  }
+
+  .slider-label {
+    font-size: 0.85rem;
+    color: var(--color-foreground);
+    letter-spacing: 0.02em;
+  }
+
+  .slider-value {
+    font-size: 0.8rem;
+    font-family: monospace;
+    color: var(--color-foreground-darker, var(--color-foreground));
+  }
+
+  .slider-wrap {
+    position: relative;
+    height: 14px;
+    display: flex;
+    align-items: center;
+  }
+
+  .slider {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 100%;
+    height: 4px;
+    border-radius: 2px;
+    background: color-mix(in oklch, var(--color-foreground) 18%, transparent);
+    outline: none;
+    cursor: pointer;
+    position: relative;
+    z-index: 1;
+  }
+
+  .slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--color-accent);
+    cursor: pointer;
+  }
+
+  .slider::-moz-range-thumb {
+    width: 14px;
+    height: 14px;
+    border: none;
+    border-radius: 50%;
+    background: var(--color-accent);
+    cursor: pointer;
+  }
+
+  .bar {
+    position: absolute;
+    left: 0;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--color-accent);
+    pointer-events: none;
   }
 
   .row {

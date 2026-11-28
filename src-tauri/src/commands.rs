@@ -120,6 +120,11 @@ pub fn settings_set(
     if let Some(state) = app.try_state::<crate::settings::SettingsState>() {
         *state.lock().unwrap() = new_settings.clone();
     }
+    // 悬浮球：设置变化后立即同步（开关、尺寸、置顶、显示时机）
+    if key.starts_with("floating_ball_") {
+        let in_background = crate::floating::main_in_background(&app);
+        crate::floating::sync(&app, &new_settings, in_background);
+    }
 
     // Broadcast an updated snapshot so the frontend immediately reflects any
     // changed settings (round count, durations, etc.) regardless of timer
@@ -406,6 +411,16 @@ pub fn reminder_dismiss(app: AppHandle) {
 #[tauri::command]
 pub fn reminder_start_next_work(app: AppHandle) {
     reminder::start_next_work(&app);
+}
+
+// ---------------------------------------------------------------------------
+// CMD-07 — Floating ball commands（悬浮球）
+// ---------------------------------------------------------------------------
+
+/// 悬浮球点击「打开主窗口」。
+#[tauri::command]
+pub fn floating_ball_focus_main(app: AppHandle) {
+    crate::floating::focus_main(&app);
 }
 
 // ---------------------------------------------------------------------------

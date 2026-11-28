@@ -58,6 +58,11 @@ export const reminderDismiss = () => invoke<void>('reminder_dismiss');
 /** 从提醒里直接开始下一个番茄。 */
 export const reminderStartNextWork = () => invoke<void>('reminder_start_next_work');
 
+// --- Floating ball commands（悬浮球） ---
+
+/** 悬浮球点击「打开主窗口」。 */
+export const floatingBallFocusMain = () => invoke<void>('floating_ball_focus_main');
+
 // --- Audio commands ---
 
 export const getCustomAudioInfo = () => invoke<CustomAudioInfo>('audio_get_custom_info');
