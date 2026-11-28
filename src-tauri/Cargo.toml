@@ -36,7 +36,7 @@ tokio = { version = "1", features = ["full"] }
 axum = { version = "0.8", features = ["ws"] }
 futures-util = "0.3"
 
-rodio = { version = "0.22", default-features = false, features = ["playback", "wav", "mp3", "vorbis"] }
+rodio = { version = "0.23", default-features = false, features = ["playback", "wav", "mp3", "vorbis"] }
 symphonia-codec-adpcm = "0.6.0"
 tiny-skia = "0.12"
 notify = "8"
