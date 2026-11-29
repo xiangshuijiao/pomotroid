@@ -1,10 +1,12 @@
 package com.splode.pomotroid.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -22,14 +25,24 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.splode.pomotroid.settings.Settings
+import com.splode.pomotroid.sync.GitHubSync
 import com.splode.pomotroid.ui.theme.themeColors
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @Composable
@@ -184,6 +197,47 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(20.dp))
 
+        // ---------------- GitHub 云同步 ----------------
+        SectionTitle("GitHub 云同步")
+        Group {
+            ToggleRow(
+                label = "启用云同步",
+                description = "把番茄记录提交到自己的 GitHub 仓库，多设备共享",
+                checked = settings.syncEnabled,
+                onChange = { onBool("sync_enabled", it) },
+            )
+            if (settings.syncEnabled) {
+                TextFieldRow(
+                    label = "仓库",
+                    value = settings.syncRepo,
+                    placeholder = "owner/repo",
+                    onChange = { onString("sync_repo", it) },
+                )
+                TextFieldRow(
+                    label = "分支",
+                    value = settings.syncBranch,
+                    placeholder = "main",
+                    onChange = { onString("sync_branch", it) },
+                )
+                TextFieldRow(
+                    label = "Token",
+                    value = settings.syncToken,
+                    placeholder = "ghp_...",
+                    onChange = { onString("sync_token", it) },
+                )
+                SliderRow(
+                    label = "自动同步间隔",
+                    value = settings.syncIntervalMins,
+                    range = 5f..120f,
+                    unit = "分钟",
+                    onChange = { onInt("sync_interval_mins", it) },
+                )
+                SyncActions(settings = settings)
+            }
+        }
+
+        Spacer(Modifier.height(20.dp))
+
         // ---------------- 外观 ----------------
         SectionTitle("外观")
         Group {
@@ -285,6 +339,130 @@ private fun SliderRow(
                 activeTrackColor = c.focusRound,
                 inactiveTrackColor = c.foreground.copy(alpha = 0.12f),
             ),
+        )
+    }
+}
+
+@Composable
+private fun TextFieldRow(
+    label: String,
+    value: String,
+    placeholder: String,
+    onChange: (String) -> Unit,
+) {
+    val c = themeColors
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Text(label, fontSize = 14.sp, color = c.foreground)
+        Spacer(Modifier.height(6.dp))
+        BasicTextField(
+            value = value,
+            onValueChange = onChange,
+            singleLine = true,
+            textStyle = TextStyle(fontSize = 13.sp, color = c.foreground),
+            cursorBrush = SolidColor(c.focusRound),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(c.foreground.copy(alpha = 0.06f))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            decorationBox = { inner ->
+                Box {
+                    if (value.isEmpty()) {
+                        Text(placeholder, fontSize = 13.sp, color = c.foreground.copy(alpha = 0.35f))
+                    }
+                    inner()
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SyncActions(settings: Settings) {
+    val c = themeColors
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var busy by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf<String?>(null) }
+
+    val cfg = GitHubSync.Config(
+        token = settings.syncToken,
+        repo = settings.syncRepo,
+        branch = settings.syncBranch.ifBlank { "main" },
+    )
+
+    fun run(block: suspend () -> GitHubSync.Result) {
+        if (busy) return
+        busy = true
+        status = "同步中…"
+        scope.launch {
+            status = try {
+                block().message
+            } catch (e: Exception) {
+                "失败：${e.message ?: e.javaClass.simpleName}"
+            }
+            busy = false
+        }
+    }
+
+    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SyncButton("立即同步", primary = true, enabled = !busy) {
+                run { GitHubSync.syncNow(context, cfg) }
+            }
+            SyncButton("仅拉取", enabled = !busy) {
+                run { GitHubSync.pullOnly(context, cfg) }
+            }
+            SyncButton("仅推送", enabled = !busy) {
+                run { GitHubSync.pushOnly(context, cfg) }
+            }
+        }
+        status?.let {
+            Spacer(Modifier.height(8.dp))
+            Text(it, fontSize = 11.sp, color = c.foreground.copy(alpha = 0.6f))
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "数据以 JSON 提交到仓库根目录的 pomotroid-sync.json。同步采用「并集合并」，" +
+                "多设备各自记录都会保留，重复同步不会产生重复数据。Token 需要 repo 权限。",
+            fontSize = 10.sp,
+            color = c.foreground.copy(alpha = 0.4f),
+        )
+    }
+}
+
+@Composable
+private fun RowScope.SyncButton(
+    text: String,
+    primary: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val c = themeColors
+    Box(
+        modifier = Modifier
+            .weight(1f)
+            .height(38.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                when {
+                    !enabled -> c.foreground.copy(alpha = 0.06f)
+                    primary -> c.focusRound
+                    else -> c.foreground.copy(alpha = 0.08f)
+                }
+            )
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            fontSize = 12.sp,
+            fontWeight = if (primary) FontWeight.Medium else FontWeight.Normal,
+            color = when {
+                !enabled -> c.foreground.copy(alpha = 0.3f)
+                primary -> c.background
+                else -> c.foreground.copy(alpha = 0.75f)
+            },
         )
     }
 }

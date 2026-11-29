@@ -46,6 +46,12 @@ data class Settings(
     val notifications: Boolean = true,
     val tickSounds: Boolean = false,
     val language: String = "auto",
+    // GitHub 云同步
+    val syncToken: String = "",
+    val syncRepo: String = "",
+    val syncBranch: String = "main",
+    val syncEnabled: Boolean = false,
+    val syncIntervalMins: Int = 30,
 )
 
 class SettingsStore(private val context: Context) {
@@ -77,6 +83,11 @@ class SettingsStore(private val context: Context) {
             notifications = p[K.notifications] ?: true,
             tickSounds = p[K.tickSounds] ?: false,
             language = p[K.language] ?: "auto",
+            syncToken = p[K.syncToken] ?: "",
+            syncRepo = p[K.syncRepo] ?: "",
+            syncBranch = p[K.syncBranch] ?: "main",
+            syncEnabled = p[K.syncEnabled] ?: false,
+            syncIntervalMins = p[K.syncIntervalMins] ?: 30,
         )
     }
 
@@ -118,6 +129,11 @@ class SettingsStore(private val context: Context) {
         val notifications = booleanPreferencesKey("notifications")
         val tickSounds = booleanPreferencesKey("tick_sounds")
         val language = stringPreferencesKey("language")
+        val syncToken = stringPreferencesKey("sync_token")
+        val syncRepo = stringPreferencesKey("sync_repo")
+        val syncBranch = stringPreferencesKey("sync_branch")
+        val syncEnabled = booleanPreferencesKey("sync_enabled")
+        val syncIntervalMins = intPreferencesKey("sync_interval_mins")
     }
 
     private fun intKey(name: String) = intPreferencesKey(name)

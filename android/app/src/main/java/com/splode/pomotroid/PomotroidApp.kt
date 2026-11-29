@@ -34,6 +34,8 @@ class PomotroidApp : Application() {
         super.onCreate()
         instance = this
         db = Db(this)
+        // 上次进程被强杀时留下的未完成记录已无法再标记完成，启动时清掉
+        db.cleanupOrphans()
         settingsStore = SettingsStore(this)
         timerEngine = TimerEngine(this, appScope, db)
 

@@ -61,6 +61,14 @@ class Db(context: Context) : SQLiteOpenHelper(context, NAME, null, VERSION) {
         writableDatabase.delete("sessions", null, null)
     }
 
+    /**
+     * 清理孤儿记录：应用被强杀时，正在计时的那条未完成记录会留在库里，
+     * 但它已经不可能再被标记完成，会永久污染「累计」统计。启动时清掉。
+     */
+    fun cleanupOrphans(): Int {
+        return writableDatabase.delete("sessions", "completed = 0", null)
+    }
+
     // ---------------------------------------------------------------------
     // 统计查询
     // ---------------------------------------------------------------------
