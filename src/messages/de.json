@@ -149,5 +149,10 @@
   "tooltip_dial_countdown": "Wenn aktiviert, zählt der Fortschrittsbogen auf null herunter, anstatt sich zu füllen.",
   "tooltip_auto_start_work": "Die nächste Arbeitsrunde automatisch starten, wenn eine Pause endet.",
   "tooltip_auto_start_break": "Die Pause automatisch starten, wenn eine Arbeitsrunde endet.",
-  "tooltip_websocket": "Aktiviert einen lokalen WebSocket-Server für externe Integrationen wie Stream-Overlays. Standardmäßig deaktiviert."
+  "tooltip_websocket": "Aktiviert einen lokalen WebSocket-Server für externe Integrationen wie Stream-Overlays. Standardmäßig deaktiviert.",
+  "floating_ball_reset": "Timer zurücksetzen",
+  "floating_ball_menu_open": "Hauptfenster öffnen",
+  "floating_ball_menu_settings": "Einstellungen",
+  "floating_ball_menu_reset": "Timer zurücksetzen",
+  "floating_ball_menu_hide": "Ball ausblenden"
 }

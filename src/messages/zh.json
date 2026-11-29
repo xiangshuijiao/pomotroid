@@ -185,5 +185,10 @@
   "floating_ball_pause": "暂停",
   "floating_ball_skip": "跳过本轮",
   "floating_ball_open": "打开主窗口",
-  "floating_ball_settings": "设置"
+  "floating_ball_settings": "设置",
+  "floating_ball_reset": "重置计时",
+  "floating_ball_menu_open": "打开主窗口",
+  "floating_ball_menu_settings": "设置",
+  "floating_ball_menu_reset": "重置计时",
+  "floating_ball_menu_hide": "隐藏悬浮球"
 }

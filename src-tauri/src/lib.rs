@@ -27,6 +27,7 @@ use commands::{
     get_log_dir, open_log_dir,
     notification_show,
     floating_ball_focus_main,
+    floating_ball_context_menu,
     reminder_dismiss, reminder_get_state, reminder_start_next_work,
     settings_get, settings_reset_defaults, settings_set,
     shortcuts_reload,
@@ -394,6 +395,9 @@ pub fn run() {
 
             Ok(())
         })
+        .on_menu_event(|app, event| {
+            crate::floating::handle_menu_event(app, event.id().as_ref());
+        })
         .invoke_handler(tauri::generate_handler![
             // Timer
             timer_toggle,
@@ -428,6 +432,7 @@ pub fn run() {
             reminder_start_next_work,
             // Floating ball
             floating_ball_focus_main,
+            floating_ball_context_menu,
             // Diagnostics
             open_log_dir,
             get_log_dir,

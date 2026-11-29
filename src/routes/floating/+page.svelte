@@ -19,7 +19,11 @@
     onTimerReset,
     timerToggle,
     timerSkip,
+    timerReset,
+    setSetting,
     floatingBallFocusMain,
+    floatingBallContextMenu,
+    onFloatingMenu,
   } from '$lib/ipc';
   import { openSettingsWindow } from '$lib/utils/windows';
   import { settings } from '$lib/stores/settings';
@@ -32,30 +36,30 @@
   const RADIUS = 46;
   const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
 
-  let state = $derived($timerState);
-  let remaining = $derived(Math.max(0, state.total_secs - state.elapsed_secs));
+  let snap = $derived($timerState);
+  let remaining = $derived(Math.max(0, snap.total_secs - snap.elapsed_secs));
   let display = $derived(
     `${String(Math.floor(remaining / 60)).padStart(2, '0')}:${String(remaining % 60).padStart(2, '0')}`
   );
 
-  let progress = $derived(state.total_secs > 0 ? state.elapsed_secs / state.total_secs : 0);
+  let progress = $derived(snap.total_secs > 0 ? snap.elapsed_secs / snap.total_secs : 0);
   let dashOffset = tweened(CIRCUMFERENCE, { duration: 700, easing: cubicOut });
   $effect(() => {
     dashOffset.set(CIRCUMFERENCE * (1 - progress));
   });
 
   let roundColor = $derived(
-    state.round_type === 'work'
+    snap.round_type === 'work'
       ? 'var(--color-focus-round)'
-      : state.round_type === 'short-break'
+      : snap.round_type === 'short-break'
         ? 'var(--color-short-round)'
         : 'var(--color-long-round)'
   );
 
   let roundLabel = $derived(
-    state.round_type === 'work'
+    snap.round_type === 'work'
       ? m.round_label_work()
-      : state.round_type === 'short-break'
+      : snap.round_type === 'short-break'
         ? m.round_label_short_break()
         : m.round_label_long_break()
   );
@@ -76,6 +80,29 @@
 
   async function handleSettings() {
     await openSettingsWindow();
+  }
+
+  async function handleReset() {
+    await timerReset();
+  }
+
+  async function handleHide() {
+    await setSetting('floating_ball_enabled', 'false');
+  }
+
+  // --- 右键菜单（原生菜单，可超出小窗口边界） ---
+  async function openMenu(e: MouseEvent) {
+    e.preventDefault();
+    try {
+      await floatingBallContextMenu({
+        open: m.floating_ball_menu_open(),
+        settings: m.floating_ball_menu_settings(),
+        reset: m.floating_ball_menu_reset(),
+        hide: m.floating_ball_menu_hide(),
+      });
+    } catch {
+      /* 非 Tauri 环境忽略 */
+    }
   }
 
   onMount(() => {
@@ -126,42 +153,82 @@
 
     // 拖拽移动窗口（按住球体拖动）
     let dragging = false;
+    let dragReady = false;
     let startX = 0;
     let startY = 0;
+    let winStartX = 0;
+    let winStartY = 0;
+    let scale = 1;
     let moved = false;
 
-    function onPointerDown(e: PointerEvent) {
+    async function onPointerDown(e: PointerEvent) {
       if (e.button !== 0) return;
       dragging = true;
+      dragReady = false;
       moved = false;
       startX = e.screenX;
       startY = e.screenY;
+      if (!win) return;
+      // 记录拖拽起点时的窗口位置与 DPI 缩放，后续用累积偏移计算，
+      // 避免每次 pointermove 都异步查询位置导致延迟与漂移。
+      try {
+        const [pos, sf] = await Promise.all([win.outerPosition(), win.scaleFactor()]);
+        winStartX = pos.x;
+        winStartY = pos.y;
+        scale = sf || 1;
+      } catch {
+        scale = window.devicePixelRatio || 1;
+      }
+      // 只有拿到基准位置后才允许移动，否则会用 0 作为起点导致窗口瞬移。
+      dragReady = true;
     }
 
-    async function onPointerMove(e: PointerEvent) {
-      if (!dragging || !win) return;
+    // 用 rAF 合并高频 pointermove，避免 setPosition 的 IPC 往返堆积造成拖影
+    let pendingX = 0;
+    let pendingY = 0;
+    let rafId = 0;
+
+    function flushMove() {
+      rafId = 0;
+      if (!win) return;
+      win.setPosition(new PhysicalPosition(pendingX, pendingY)).catch(() => {});
+    }
+
+    function onPointerMove(e: PointerEvent) {
+      if (!dragging || !dragReady || !win) return;
       const dx = e.screenX - startX;
       const dy = e.screenY - startY;
       if (!moved && Math.abs(dx) < 4 && Math.abs(dy) < 4) return;
       moved = true;
-      try {
-        const pos = await win.outerPosition();
-        await win.setPosition(new PhysicalPosition(pos.x + dx, pos.y + dy));
-      } catch {
-        /* 忽略 */
-      }
-      startX = e.screenX;
-      startY = e.screenY;
+      // screenX/Y 是 CSS 逻辑像素，窗口位置是物理像素，需按 DPI 缩放换算，
+      // 否则在高分屏上拖动会明显滞后于鼠标。
+      pendingX = Math.round(winStartX + dx * scale);
+      pendingY = Math.round(winStartY + dy * scale);
+      if (!rafId) rafId = requestAnimationFrame(flushMove);
     }
 
     function onPointerUp() {
       dragging = false;
+      dragReady = false;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+        flushMove();
+      }
     }
 
     const root = document.querySelector('.ball-root') as HTMLElement | null;
     root?.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
+
+    // 原生右键菜单的点击结果
+    onFloatingMenu((action) => {
+      if (action === 'open') void handleOpen();
+      else if (action === 'settings') void handleSettings();
+      else if (action === 'reset') void handleReset();
+      else if (action === 'hide') void handleHide();
+    }).then((fn) => cleanups.push(fn));
 
     return () => {
       for (const fn of cleanups) fn();
@@ -177,6 +244,8 @@
   style="--ball-opacity: {opacity}; --round-color: {roundColor}"
   role="group"
   aria-label={m.floating_ball_label()}
+  ondblclick={handleOpen}
+  oncontextmenu={openMenu}
 >
   <div class="glow"></div>
 
@@ -201,9 +270,9 @@
     <button
       class="act act-primary"
       onclick={handlePrimary}
-      title={state.is_running ? m.floating_ball_pause() : m.floating_ball_start()}
+      title={snap.is_running ? m.floating_ball_pause() : m.floating_ball_start()}
     >
-      {#if state.is_running}
+      {#if snap.is_running}
         <svg viewBox="0 0 16 16" width="12" height="12"
           ><rect x="3" y="2" width="4" height="12" rx="1" fill="currentColor" /><rect
             x="9"
@@ -424,6 +493,8 @@
     filter: brightness(1.12);
     background: var(--round-color);
   }
+
+  /* 右键菜单由 Rust 侧原生弹出，可超出小窗口边界，故无需 HTML 菜单样式 */
 
   @keyframes breathe {
     0%,

@@ -5,11 +5,60 @@
 //!
 //! 窗口本身由 Rust 创建与显隐；内容由前端 `/floating` 路由渲染。
 
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::menu::{ContextMenu, Menu, MenuItem, PredefinedMenuItem};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::settings::Settings;
 
 pub const LABEL: &str = "floating";
+
+/// 右键菜单项 ID。菜单由 Rust 侧创建，事件通过 `floating:menu` 回传前端。
+pub const MENU_OPEN: &str = "floating-open";
+pub const MENU_SETTINGS: &str = "floating-settings";
+pub const MENU_RESET: &str = "floating-reset";
+pub const MENU_HIDE: &str = "floating-hide";
+
+/// 右键菜单文案（由前端按当前语言传入）。
+pub struct MenuLabels {
+    pub open: String,
+    pub settings: String,
+    pub reset: String,
+    pub hide: String,
+}
+
+/// 在悬浮球上弹出系统原生右键菜单。
+///
+/// 悬浮球窗口只有 72–240px，HTML 菜单会被窗口边界裁掉，因此改用原生菜单，
+/// 它可以绘制到窗口之外。
+pub fn show_context_menu(app: &AppHandle, labels: MenuLabels) -> tauri::Result<()> {
+    let Some(win) = app.get_webview_window(LABEL) else {
+        return Ok(());
+    };
+    let open = MenuItem::with_id(app, MENU_OPEN, &labels.open, true, None::<&str>)?;
+    let settings = MenuItem::with_id(app, MENU_SETTINGS, &labels.settings, true, None::<&str>)?;
+    let reset = MenuItem::with_id(app, MENU_RESET, &labels.reset, true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let hide = MenuItem::with_id(app, MENU_HIDE, &labels.hide, true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &settings, &reset, &sep, &hide])?;
+    menu.popup(win.as_ref().window())
+}
+
+/// 把原生菜单的点击结果转发给悬浮球前端处理。
+pub fn handle_menu_event(app: &AppHandle, id: &str) {
+    let action = match id {
+        MENU_OPEN => "open",
+        MENU_SETTINGS => "settings",
+        MENU_RESET => "reset",
+        MENU_HIDE => "hide",
+        _ => return,
+    };
+    log::debug!("[floating] menu event: {id}");
+    if let Some(win) = app.get_webview_window(LABEL) {
+        let _ = win.emit("floating:menu", action);
+        // 菜单弹出会让悬浮球短暂失去焦点，重新置顶以免被其他窗口盖住
+        let _ = win.set_always_on_top(true);
+    }
+}
 
 /// 悬浮球窗口尺寸（逻辑像素）。前端按此尺寸绘制，避免缩放错位。
 pub const BALL_SIZE: f64 = 132.0;
@@ -134,10 +183,18 @@ pub fn place_default(win: &tauri::WebviewWindow) {
 
 /// 显示主窗口并聚焦（悬浮球点击「打开」时使用）。
 pub fn focus_main(app: &AppHandle) {
-    if let Some(main) = app.get_webview_window("main") {
-        let _ = main.show();
-        let _ = main.unminimize();
-        let _ = main.set_focus();
+    let Some(main) = app.get_webview_window("main") else {
+        log::warn!("[floating] focus_main: main window not found");
+        return;
+    };
+    if let Err(e) = main.show() {
+        log::warn!("[floating] focus_main: show failed: {e}");
+    }
+    if let Err(e) = main.unminimize() {
+        log::warn!("[floating] focus_main: unminimize failed: {e}");
+    }
+    if let Err(e) = main.set_focus() {
+        log::warn!("[floating] focus_main: set_focus failed: {e}");
     }
 }
 

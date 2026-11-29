@@ -63,6 +63,20 @@ export const reminderStartNextWork = () => invoke<void>('reminder_start_next_wor
 /** 悬浮球点击「打开主窗口」。 */
 export const floatingBallFocusMain = () => invoke<void>('floating_ball_focus_main');
 
+/** 悬浮球右键菜单（原生菜单，可超出小窗口边界）。 */
+export const floatingBallContextMenu = (labels: {
+  open: string;
+  settings: string;
+  reset: string;
+  hide: string;
+}) => invoke<void>('floating_ball_context_menu', labels);
+
+/** 原生右键菜单点击结果。 */
+export const onFloatingMenu = (
+  cb: (action: 'open' | 'settings' | 'reset' | 'hide') => void
+): Promise<UnlistenFn> =>
+  listen<'open' | 'settings' | 'reset' | 'hide'>('floating:menu', (e) => cb(e.payload));
+
 // --- Audio commands ---
 
 export const getCustomAudioInfo = () => invoke<CustomAudioInfo>('audio_get_custom_info');

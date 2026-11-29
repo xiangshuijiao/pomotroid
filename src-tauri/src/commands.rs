@@ -423,6 +423,27 @@ pub fn floating_ball_focus_main(app: AppHandle) {
     crate::floating::focus_main(&app);
 }
 
+/// 悬浮球右键菜单（原生菜单，可超出小窗口边界）。
+#[tauri::command]
+pub fn floating_ball_context_menu(
+    app: AppHandle,
+    open: String,
+    settings: String,
+    reset: String,
+    hide: String,
+) -> Result<(), String> {
+    crate::floating::show_context_menu(
+        &app,
+        crate::floating::MenuLabels {
+            open,
+            settings,
+            reset,
+            hide,
+        },
+    )
+    .map_err(|e| e.to_string())
+}
+
 // ---------------------------------------------------------------------------
 // CMD-05 — Window commands
 // ---------------------------------------------------------------------------

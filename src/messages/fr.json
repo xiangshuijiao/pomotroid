@@ -149,5 +149,10 @@
   "tooltip_dial_countdown": "Lorsqu'activé, l'arc de progression compte à rebours vers zéro au lieu de se remplir.",
   "tooltip_auto_start_work": "Démarrer automatiquement la prochaine session de travail lorsqu'une pause se termine.",
   "tooltip_auto_start_break": "Démarrer automatiquement la pause lorsqu'une session de travail se termine.",
-  "tooltip_websocket": "Active un serveur WebSocket local pour les intégrations externes telles que les overlays de streaming. Désactivé par défaut."
+  "tooltip_websocket": "Active un serveur WebSocket local pour les intégrations externes telles que les overlays de streaming. Désactivé par défaut.",
+  "floating_ball_reset": "Réinitialiser le minuteur",
+  "floating_ball_menu_open": "Ouvrir la fenêtre principale",
+  "floating_ball_menu_settings": "Paramètres",
+  "floating_ball_menu_reset": "Réinitialiser le minuteur",
+  "floating_ball_menu_hide": "Masquer la boule"
 }

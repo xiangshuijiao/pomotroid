@@ -149,5 +149,10 @@
   "tooltip_dial_countdown": "Cuando está activado, el arco de progreso cuenta regresivamente hasta cero en lugar de llenarse.",
   "tooltip_auto_start_work": "Iniciar automáticamente la siguiente ronda de trabajo cuando termina un descanso.",
   "tooltip_auto_start_break": "Iniciar automáticamente el descanso cuando termina una ronda de trabajo.",
-  "tooltip_websocket": "Activa un servidor WebSocket local para integraciones externas como overlays de streaming. Desactivado por defecto."
+  "tooltip_websocket": "Activa un servidor WebSocket local para integraciones externas como overlays de streaming. Desactivado por defecto.",
+  "floating_ball_reset": "Reiniciar temporizador",
+  "floating_ball_menu_open": "Abrir ventana principal",
+  "floating_ball_menu_settings": "Ajustes",
+  "floating_ball_menu_reset": "Reiniciar temporizador",
+  "floating_ball_menu_hide": "Ocultar bola"
 }
