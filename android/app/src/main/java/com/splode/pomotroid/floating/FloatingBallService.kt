@@ -16,9 +16,13 @@ import android.view.WindowManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -87,6 +91,12 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
     private var ballSize by mutableStateOf(120)
     private var countdown by mutableStateOf(true)
 
+    /** 是否处于「吸附到边缘、缩略为侧向横条」状态。 */
+    private var collapsed by mutableStateOf(false)
+
+    /** 折叠时贴靠的边：-1 左，1 右。 */
+    private var collapsedSide by mutableStateOf(-1)
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -149,6 +159,8 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
                         opacity = opacity,
                         ballSize = ballSize,
                         countdown = countdown,
+                        collapsed = collapsed,
+                        collapsedSide = collapsedSide,
                         onTap = { openMain() },
                     )
                 }
@@ -163,6 +175,14 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
     private fun updateSize() {
         val v = view ?: return
         val p = params ?: return
+        if (collapsed) {
+            // 折叠态窗口是窄横条，尺寸由折叠逻辑决定，这里只同步高度
+            val h = dp(ballSize)
+            if (p.height == h) return
+            p.height = h
+            runCatching { wm.updateViewLayout(v, p) }
+            return
+        }
         val px = dp(ballSize)
         if (p.width == px && p.height == px) return
         p.width = px
@@ -184,6 +204,7 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
         var startY = 0
         var dragging = false
         var moved = false
+        var wasCollapsedOnDown = false
 
         v.setOnTouchListener { _, e ->
             val p = params ?: return@setOnTouchListener false
@@ -191,6 +212,9 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
                 MotionEvent.ACTION_DOWN -> {
                     downRawX = e.rawX
                     downRawY = e.rawY
+                    wasCollapsedOnDown = collapsed
+                    // 折叠态按下就立刻还原成完整球，拖动全程都是完整球，不会拖着一根细条
+                    if (collapsed) expandInPlace()
                     startX = p.x
                     startY = p.y
                     dragging = true
@@ -212,8 +236,8 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
                 MotionEvent.ACTION_UP -> {
                     dragging = false
                     if (!moved) {
-                        // 折叠状态下点击 → 先展开，不打开主界面
-                        if (collapsed) {
+                        // 折叠状态下点击 → 只展开，不打开主界面
+                        if (wasCollapsedOnDown) {
                             expand()
                         } else {
                             v.performClick()
@@ -233,12 +257,12 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
         v.setOnClickListener { openMain() }
     }
 
-    /** 是否处于「吸附到边缘、半隐藏」状态。 */
-    private var collapsed = false
+    /** 折叠横条的宽度（dp）。 */
+    private val collapsedBarWidthDp = 16
 
     /**
      * 松手后的落位：
-     * - 球心落在屏幕左右各 15% 的「吸附区」内 → 吸附折叠到该侧；
+     * - 球心落在屏幕左右各 15% 的「吸附区」内 → 缩略为该侧的竖向横条；
      * - 否则完全留在屏幕内，保持用户拖到的位置。
      */
     private fun settleAfterDrag() {
@@ -246,30 +270,61 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
         val p = params ?: return
         val screenW = resources.displayMetrics.widthPixels
         val screenH = resources.displayMetrics.heightPixels
-        val sizePx = p.width
+        val sizePx = dp(ballSize)
         val margin = dp(4)
 
         // 纵向始终夹在屏幕内，避免拖出可视区
         p.y = p.y.coerceIn(margin, (screenH - sizePx - margin).coerceAtLeast(margin))
 
-        val centerX = p.x + sizePx / 2
+        val centerX = p.x + p.width / 2
         val edgeZone = (screenW * 0.15f).toInt()
 
-        if (centerX < edgeZone) {
-            // 吸附到左边缘并折叠
-            val visible = (sizePx * 0.4f).toInt()
-            p.x = -(sizePx - visible)
-            collapsed = true
-        } else if (centerX > screenW - edgeZone) {
-            val visible = (sizePx * 0.4f).toInt()
-            p.x = screenW - visible
-            collapsed = true
-        } else {
-            // 中间区域：完全可见，不折叠
-            p.x = p.x.coerceIn(margin, (screenW - sizePx - margin).coerceAtLeast(margin))
-            collapsed = false
+        when {
+            centerX < edgeZone -> collapseTo(-1)
+            centerX > screenW - edgeZone -> collapseTo(1)
+            else -> {
+                // 中间区域：完全可见，不折叠
+                p.width = sizePx
+                p.height = sizePx
+                p.x = p.x.coerceIn(margin, (screenW - sizePx - margin).coerceAtLeast(margin))
+                collapsed = false
+                runCatching { wm.updateViewLayout(v, p) }
+            }
         }
+    }
 
+    /**
+     * 缩略为贴边的竖向横条：窗口本身变成窄条（不是把圆裁掉一半），
+     * 因此不会出现「半球只显示一半时间」的畸形效果。
+     */
+    private fun collapseTo(side: Int) {
+        val v = view ?: return
+        val p = params ?: return
+        val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
+        val sizePx = dp(ballSize)
+        val barW = dp(collapsedBarWidthDp)
+
+        p.width = barW
+        p.height = sizePx
+        p.y = p.y.coerceIn(dp(4), (screenH - sizePx - dp(4)).coerceAtLeast(dp(4)))
+        p.x = if (side < 0) 0 else screenW - barW
+        collapsedSide = side
+        collapsed = true
+        runCatching { wm.updateViewLayout(v, p) }
+    }
+
+    /** 拖动开始时把折叠横条就地还原成完整球（保持球心位置，避免跳动）。 */
+    private fun expandInPlace() {
+        val v = view ?: return
+        val p = params ?: return
+        val sizePx = dp(ballSize)
+        val barW = dp(collapsedBarWidthDp)
+        // 让球心落在横条中心，避免展开瞬间跳动
+        p.x = p.x + (barW - sizePx) / 2
+        p.width = sizePx
+        p.height = sizePx
+        collapsed = false
         runCatching { wm.updateViewLayout(v, p) }
     }
 
@@ -278,10 +333,12 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
         val v = view ?: return
         val p = params ?: return
         val screenW = resources.displayMetrics.widthPixels
-        val sizePx = p.width
+        val sizePx = dp(ballSize)
         val margin = dp(8)
 
-        val wasLeft = p.x < 0
+        val wasLeft = collapsedSide < 0
+        p.width = sizePx
+        p.height = sizePx
         p.x = if (wasLeft) margin else screenW - sizePx - margin
         collapsed = false
         runCatching { wm.updateViewLayout(v, p) }
@@ -344,6 +401,8 @@ private fun FloatingBallContent(
     opacity: Float,
     ballSize: Int,
     countdown: Boolean,
+    collapsed: Boolean,
+    collapsedSide: Int,
     onTap: () -> Unit,
 ) {
     val accent = when (state.roundType) {
@@ -351,14 +410,41 @@ private fun FloatingBallContent(
         RoundType.SHORT_BREAK -> Color(0xFF4A9E8F)
         RoundType.LONG_BREAK -> Color(0xFF5B8FC7)
     }
+
+    // 与主界面表盘保持一致：倒计时模式下弧从满到空，否则从空到满。
+    val ringProgress = if (countdown) 1f - state.progress else state.progress
+
+    if (collapsed) {
+        // 折叠态：贴边竖向横条，只表达「状态色 + 进度」，不显示时间文字
+        val barShape = if (collapsedSide < 0) {
+            RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp)
+        } else {
+            RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp)
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(barShape)
+                .background(Color(0xFF1C1C1E).copy(alpha = opacity)),
+            contentAlignment = Alignment.Center,
+        ) {
+            // 竖向进度条：从底部向上填充，直观表达剩余/已用进度
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(ringProgress.coerceIn(0f, 1f))
+                    .align(Alignment.BottomCenter)
+                    .background(accent.copy(alpha = 0.85f)),
+            )
+        }
+        return
+    }
+
     val timeText = "%02d:%02d".format(state.remainingSecs / 60, state.remainingSecs % 60)
 
     // 环尺寸跟随窗口尺寸，留出一点内边距避免描边被裁切
     val ringSize = (ballSize - 8).coerceAtLeast(40).dp
     val stroke = (ballSize * 0.06f).coerceIn(2f, 8f).dp
-
-    // 与主界面表盘保持一致：倒计时模式下弧从满到空，否则从空到满。
-    val ringProgress = if (countdown) 1f - state.progress else state.progress
 
     Box(
         modifier = Modifier

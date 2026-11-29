@@ -117,13 +117,14 @@
   );
 
   /** 柱状图数据：日视图按小时，其他按天。 */
-  const bars = $derived.by(() => {
-    if (!stats) return [] as { label: string; value: number; sub?: string }[];
+  type Bar = { label: string; value: number; sub?: string };
+  const bars: Bar[] = $derived.by(() => {
+    if (!stats) return [] as Bar[];
     if (period === 'day') {
       return stats.by_hour.map((v, h) => ({ label: h % 6 === 0 ? String(h) : '', value: v }));
     }
     const byDate = new Map(stats.days.map((d) => [d.date, d.rounds]));
-    const out: { label: string; value: number; sub?: string }[] = [];
+    const out: Bar[] = [];
     const cur = parseDate(range.start);
     const end = parseDate(range.end);
     const loc = getLocale();

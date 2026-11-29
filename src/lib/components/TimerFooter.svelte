@@ -45,90 +45,103 @@
 </script>
 
 <!-- 今日已完成番茄数：始终显示真实完成数（跳过/重置不计入），与历史统计一致 -->
-<Tooltip text={m.tooltip_round_counter_session()}>
-  <span class="rounds">
-    {m.timer_session_round({ n: snap.completed_today })}
-  </span>
-</Tooltip>
+<div class="footer">
+  <Tooltip text={m.tooltip_round_counter_session()}>
+    <span class="rounds">
+      {m.timer_session_round({ n: snap.completed_today })}
+    </span>
+  </Tooltip>
 
-<!-- Reset -->
-<Tooltip text={m.tooltip_reset()}>
-  <button class="btn-text" onclick={timerReset} aria-label={m.timer_reset()}>
-    {m.timer_reset()}
-  </button>
-</Tooltip>
-
-<!-- Volume -->
-<!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="volume-wrapper">
-  <Tooltip text={localVolume === 0 ? m.tooltip_unmute() : m.tooltip_mute()}>
-    <button
-      class="btn-icon"
-      onclick={toggleMute}
-      aria-label={localVolume === 0 ? 'Unmute' : 'Mute'}
-      onmouseenter={() => (showVolume = true)}
-      onmouseleave={() => (showVolume = false)}
-    >
-      {#if localVolume === 0}
-        <svg width="16" height="16" viewBox="0 0 16 16">
-          <polygon points="1,5 5,5 10,1 10,15 5,11 1,11" fill="currentColor" />
-          <line
-            x1="12"
-            y1="5"
-            x2="16"
-            y2="11"
-            stroke="currentColor"
-            stroke-width="1.5"
-            stroke-linecap="round"
-          />
-          <line
-            x1="16"
-            y1="5"
-            x2="12"
-            y2="11"
-            stroke="currentColor"
-            stroke-width="1.5"
-            stroke-linecap="round"
-          />
-        </svg>
-      {:else}
-        <svg width="16" height="16" viewBox="0 0 16 16">
-          <polygon points="1,5 5,5 10,1 10,15 5,11 1,11" fill="currentColor" />
-          <path
-            d="M12,5 Q15,8 12,11"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.5"
-            stroke-linecap="round"
-          />
-        </svg>
-      {/if}
+  <!-- Reset -->
+  <Tooltip text={m.tooltip_reset()}>
+    <button class="btn-text" onclick={timerReset} aria-label={m.timer_reset()}>
+      {m.timer_reset()}
     </button>
   </Tooltip>
 
-  {#if showVolume}
-    <div class="volume-slider-wrapper">
-      <input
-        type="range"
-        min="0"
-        max="1"
-        step="0.01"
-        value={localVolume}
-        oninput={handleVolumeChange}
-        class="volume-slider"
-        aria-label="Volume"
-      />
-    </div>
-  {/if}
+  <!-- Volume -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="volume-wrapper">
+    <Tooltip text={localVolume === 0 ? m.tooltip_unmute() : m.tooltip_mute()}>
+      <button
+        class="btn-icon"
+        onclick={toggleMute}
+        aria-label={localVolume === 0 ? 'Unmute' : 'Mute'}
+        onmouseenter={() => (showVolume = true)}
+        onmouseleave={() => (showVolume = false)}
+      >
+        {#if localVolume === 0}
+          <svg width="16" height="16" viewBox="0 0 16 16">
+            <polygon points="1,5 5,5 10,1 10,15 5,11 1,11" fill="currentColor" />
+            <line
+              x1="12"
+              y1="5"
+              x2="16"
+              y2="11"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+            />
+            <line
+              x1="16"
+              y1="5"
+              x2="12"
+              y2="11"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+            />
+          </svg>
+        {:else}
+          <svg width="16" height="16" viewBox="0 0 16 16">
+            <polygon points="1,5 5,5 10,1 10,15 5,11 1,11" fill="currentColor" />
+            <path
+              d="M12,5 Q15,8 12,11"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+            />
+          </svg>
+        {/if}
+      </button>
+    </Tooltip>
+
+    {#if showVolume}
+      <div class="volume-slider-wrapper">
+        <input
+          type="range"
+          min="0"
+          max="1"
+          step="0.01"
+          value={localVolume}
+          oninput={handleVolumeChange}
+          class="volume-slider"
+          aria-label="Volume"
+        />
+      </div>
+    {/if}
+  </div>
 </div>
 
 <style>
+  /* 独占一整行，避免被父级 3 列网格拆成三个方格 */
+  .footer {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    aspect-ratio: auto !important;
+    margin-top: 4px;
+  }
+
   .rounds {
     font-size: 0.8rem;
     color: var(--color-foreground-darker, var(--color-foreground));
-    min-width: 48px;
     text-align: center;
     cursor: default;
+    white-space: nowrap;
   }
 
   .btn-text {

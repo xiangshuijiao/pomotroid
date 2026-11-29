@@ -535,10 +535,6 @@
     border-color: var(--color-focus-round);
   }
 
-  .sync-input--num {
-    flex: 0 0 90px;
-  }
-
   .sync-actions {
     display: flex;
     gap: 8px;

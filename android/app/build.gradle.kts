@@ -13,8 +13,8 @@ android {
         applicationId = "com.splode.pomotroid"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.9.0"
+        versionCode = 3
+        versionName = "1.9.1"
     }
 
     buildTypes {
