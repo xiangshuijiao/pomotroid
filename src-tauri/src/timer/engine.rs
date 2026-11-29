@@ -536,19 +536,33 @@ mod tests {
         // should run at least one more tick first.
         let (handle, rx) = spawn(10, TICK);
         handle.send(TimerCommand::Start);
-        // Let 5 ticks fire so elapsed_secs = 5.
+        // Let several ticks fire, then read the actual elapsed position instead
+        // of assuming an exact tick count (thread scheduling makes that flaky).
         std::thread::sleep(TICK * 5 + TICK / 2);
+        let elapsed_before = drain(&rx)
+            .iter()
+            .filter_map(|e| match e {
+                TimerEvent::Tick { elapsed_secs, .. } => Some(*elapsed_secs),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        assert!(
+            elapsed_before >= 3,
+            "expected several ticks before Prime, got {elapsed_before}"
+        );
+
         // Prime with duration below elapsed — without the clamp this would fire
         // Complete on the very next tick.
         handle.send(TimerCommand::Prime { duration_secs: 2 });
 
         let events = collect_until_complete(&rx, Duration::from_secs(2));
-        let ticks_after_prime: Vec<_> = events
+        let ticks_after_prime = events
             .iter()
-            .filter(|e| matches!(e, TimerEvent::Tick { elapsed_secs, .. } if *elapsed_secs > 5))
-            .collect();
+            .filter(|e| matches!(e, TimerEvent::Tick { elapsed_secs, .. } if *elapsed_secs > elapsed_before))
+            .count();
         assert!(
-            !ticks_after_prime.is_empty(),
+            ticks_after_prime >= 1,
             "at least one tick must fire after Prime before Complete"
         );
         assert!(
@@ -563,23 +577,34 @@ mod tests {
         // must not cause immediate completion on the first tick after Resume.
         let (handle, rx) = spawn(10, TICK);
         handle.send(TimerCommand::Start);
-        // Let 5 ticks fire, then pause.
+        // Let several ticks fire, then pause.
         std::thread::sleep(TICK * 5 + TICK / 2);
         handle.send(TimerCommand::Pause);
         std::thread::sleep(TICK); // let Paused event arrive
-        drain(&rx);
+        let elapsed_before = drain(&rx)
+            .iter()
+            .filter_map(|e| match e {
+                TimerEvent::Tick { elapsed_secs, .. } => Some(*elapsed_secs),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        assert!(
+            elapsed_before >= 3,
+            "expected several ticks before Pause, got {elapsed_before}"
+        );
 
         // Prime with duration below elapsed.
         handle.send(TimerCommand::Prime { duration_secs: 2 });
         handle.send(TimerCommand::Resume);
 
         let events = collect_until_complete(&rx, Duration::from_secs(2));
-        let ticks_after_resume: Vec<_> = events
+        let ticks_after_resume = events
             .iter()
-            .filter(|e| matches!(e, TimerEvent::Tick { elapsed_secs, .. } if *elapsed_secs > 5))
-            .collect();
+            .filter(|e| matches!(e, TimerEvent::Tick { elapsed_secs, .. } if *elapsed_secs > elapsed_before))
+            .count();
         assert!(
-            !ticks_after_resume.is_empty(),
+            ticks_after_resume >= 1,
             "at least one tick must fire after Resume before Complete"
         );
         assert!(
