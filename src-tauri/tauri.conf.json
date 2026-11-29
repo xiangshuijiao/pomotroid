@@ -91,7 +91,8 @@
         "displayLanguageSelector": false,
         "installerIcon": "icons/icon.ico",
         "headerImage": "icons/128x128.png",
-        "installMode": "perMachine"
+        "installMode": "currentUser",
+        "installerHooks": "windows/installer-hooks.nsh"
       },
       "wix": {
         "language": "en-US"

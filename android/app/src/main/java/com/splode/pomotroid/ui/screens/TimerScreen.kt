@@ -39,6 +39,7 @@ import com.splode.pomotroid.ui.theme.themeColors
 @Composable
 fun TimerScreen(
     state: TimerState,
+    countdown: Boolean,
     onToggle: () -> Unit,
     onReset: () -> Unit,
     onSkip: () -> Unit,
@@ -79,7 +80,7 @@ fun TimerScreen(
         Spacer(Modifier.height(28.dp))
 
         TimerRing(
-            progress = state.progress,
+            progress = if (countdown) 1f - state.progress else state.progress,
             timeText = timeText,
             label = label,
             accent = accent,

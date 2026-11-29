@@ -17,7 +17,7 @@ use engine::{EngineHandle, TimerCommand, TimerEvent};
 use sequence::{RoundType, SequenceState};
 
 // ---------------------------------------------------------------------------
-// Snapshot — serialized to JSON for the frontend
+// Snapshot �?serialized to JSON for the frontend
 // ---------------------------------------------------------------------------
 
 /// Full timer state snapshot. Sent as the payload of Tauri events and
@@ -38,6 +38,8 @@ pub struct TimerSnapshot {
     /// Monotonically-increasing focus round count since last reset. Used as a
     /// session counter when long breaks are disabled.
     pub session_work_count: u32,
+    /// 今天真实完成的番茄数（从数据库统计，跳过/重置不计入）�?
+    pub completed_today: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -47,16 +49,16 @@ pub struct TimerSnapshot {
 struct TimerShared {
     elapsed_secs: u32,
     is_running: bool,
-    /// 引擎是否处于 Paused 阶段。不能用 `elapsed_secs > 0` 推断：
-    /// 开始后立刻暂停时 elapsed 仍为 0，此时必须发 Resume 而不是 Start，
-    /// 否则引擎的 Paused 分支会静默丢弃 Start，计时器永久卡死。
+    /// 引擎是否处于 Paused 阶段。不能用 `elapsed_secs > 0` 推断�?
+    /// 开始后立刻暂停�?elapsed 仍为 0，此时必须发 Resume 而不�?Start�?
+    /// 否则引擎�?Paused 分支会静默丢�?Start，计时器永久卡死�?
     is_paused: bool,
-    /// 用户从强提醒里要求「立刻开始下一个番茄」；跨过休息段后仍要生效。
+    /// 用户从强提醒里要求「立刻开始下一个番茄」；跨过休息段后仍要生效�?
     force_work: bool,
 }
 
 // ---------------------------------------------------------------------------
-// TimerController — public API registered as Tauri state
+// TimerController �?public API registered as Tauri state
 // ---------------------------------------------------------------------------
 
 pub struct TimerController {
@@ -64,6 +66,8 @@ pub struct TimerController {
     sequence: Arc<Mutex<SequenceState>>,
     settings: Arc<Mutex<Settings>>,
     shared: Arc<Mutex<TimerShared>>,
+    /// 用于读取「今天真实完成的番茄数」，保证计时页与历史统计一致。
+    db: DbState,
     /// Kept alive so TrayState is not dropped if lib.rs forgets its copy.
     #[allow(dead_code)]
     tray: Arc<TrayState>,
@@ -98,6 +102,7 @@ impl TimerController {
         let shared_thread = Arc::clone(&shared);
         let engine_thread = engine.clone();
         let tray_thread = Arc::clone(&tray);
+        let db_thread = db.clone();
 
         std::thread::Builder::new()
             .name("timer-events".to_string())
@@ -111,7 +116,7 @@ impl TimerController {
                         shared: shared_thread,
                         engine: engine_thread,
                         tray: tray_thread,
-                        db,
+                        db: db_thread,
                     },
                 );
             })
@@ -122,6 +127,7 @@ impl TimerController {
             sequence,
             settings: settings_arc,
             shared,
+            db,
             tray,
         }
     }
@@ -135,8 +141,8 @@ impl TimerController {
             log::info!("[timer] pause");
             self.engine.send(TimerCommand::Pause);
         } else if s.is_paused {
-            // 必须用引擎的 Paused 阶段判断，而不是 elapsed_secs > 0：
-            // 开始后立刻暂停时 elapsed 仍为 0，此时发 Start 会被引擎丢弃。
+            // 必须用引擎的 Paused 阶段判断，而不�?elapsed_secs > 0�?
+            // 开始后立刻暂停�?elapsed 仍为 0，此时发 Start 会被引擎丢弃�?
             log::info!("[timer] resume");
             self.engine.send(TimerCommand::Resume);
         } else {
@@ -148,7 +154,7 @@ impl TimerController {
     pub fn reset(&self) {
         log::info!("[timer] reset");
         self.sequence.lock().unwrap().reset();
-        // Send only Reset — the event listener's Reset handler will follow up
+        // Send only Reset �?the event listener's Reset handler will follow up
         // with Prime once the engine is confirmed Idle. Sending a duration
         // update here first would race the Reset and can leave the UI stale.
         self.engine.send(TimerCommand::Reset);
@@ -156,7 +162,7 @@ impl TimerController {
 
     /// Restart only the current round's timer without touching the sequence.
     /// Round type, round number, and position in the work/break cycle are all
-    /// preserved — only the elapsed time is zeroed.
+    /// preserved �?only the elapsed time is zeroed.
     pub fn restart_round(&self) {
         log::info!("[timer] restart round");
         self.engine.send(TimerCommand::Reset);
@@ -186,11 +192,11 @@ impl TimerController {
         self.engine.send(TimerCommand::Reconfigure { duration_secs: duration });
     }
 
-    /// 强提醒里点「开始下一个番茄」：立即开始工作段。
+    /// 强提醒里点「开始下一个番茄」：立即开始工作段�?
     ///
-    /// 若当前轮次不是工作段（例如还在休息），先跳到工作段并标记 `force_work`，
+    /// 若当前轮次不是工作段（例如还在休息），先跳到工作段并标记 `force_work`�?
     /// 让下一轮不受「必须手动开始」的约束直接启动；若已经在工作段，则直接
-    /// Start（引擎处于 Idle 时从 0 开始）。
+    /// Start（引擎处�?Idle 时从 0 开始）�?
     pub fn force_start_work(&self) {
         let is_work = {
             let seq = self.sequence.lock().unwrap();
@@ -223,6 +229,7 @@ impl TimerController {
             work_round_number: seq.work_round_number,
             work_rounds_total: seq.work_rounds_total,
             session_work_count: seq.session_work_count,
+            completed_today: completed_today(&self.db),
         }
     }
 
@@ -267,7 +274,7 @@ fn listen_events(
     ctx: ListenContext,
 ) {
     let ListenContext { sequence, settings, shared, engine, tray, db } = ctx;
-    // Track last tray progress to throttle redraws to ≥ 1% delta.
+    // Track last tray progress to throttle redraws to �?1% delta.
     let mut last_tray_progress: f32 = -1.0;
     // Active session row ID for recording (None = not started yet).
     let mut current_session_id: Option<i64> = None;
@@ -281,9 +288,9 @@ fn listen_events(
                     s.is_running = true;
                     s.is_paused = false;
                 }
-                // 只有真正开始下一个番茄才结束提醒窗口期。
-                // 休息自动开始时也走这个事件，若在这里无条件结束提醒，
-                // 「结束后每 N 分钟强提醒」会在休息开始那一刻就被取消。
+                // 只有真正开始下一个番茄才结束提醒窗口期�?
+                // 休息自动开始时也走这个事件，若在这里无条件结束提醒�?
+                // 「结束后�?N 分钟强提醒」会在休息开始那一刻就被取消�?
                 let starting_work = {
                     let seq = sequence.lock().unwrap();
                     seq.current_round == RoundType::Work
@@ -334,7 +341,7 @@ fn listen_events(
                     }
                 }
 
-                // Update tray arc — throttle to 1% visual change.
+                // Update tray arc �?throttle to 1% visual change.
                 let progress = if total_secs > 0 {
                     elapsed_secs as f32 / total_secs as f32
                 } else {
@@ -357,7 +364,7 @@ fn listen_events(
                     if let Ok(conn) = db.lock() {
                         let _ = queries::complete_session(&conn, session_id, !was_skipped);
                     }
-                    // 一轮结束意味着数据有更新，触发云同步（未启用时内部直接返回）
+                    // 一轮结束意味着数据有更新，触发云同步（未启用时内部直接返回�?
                     if let Some(state) = app.try_state::<DbState>() {
                         crate::commands::trigger_sync_after_write(state.inner().clone());
                     }
@@ -386,7 +393,7 @@ fn listen_events(
                 });
 
                 // Emit round-change with the new snapshot.
-                let snapshot = build_snapshot(&sequence, &settings, &shared);
+                let snapshot = build_snapshot(&sequence, &settings, &shared, &db);
                 let _ = app.emit("timer:round-change", snapshot);
 
                 // Desktop notifications are dispatched by the frontend via the
@@ -419,26 +426,26 @@ fn listen_events(
 
                 // Update tray to reflect new round type and reset progress.
                 // Use -1.0 (same as initialisation and Reset) so the very
-                // first tick of the new round always passes the ≥1% threshold,
+                // first tick of the new round always passes the �?% threshold,
                 // regardless of how long the round is.  Using 0.0 here caused
-                // a ≥15-second blank period before the arc started animating.
+                // a �?5-second blank period before the arc started animating.
                 let rt = sequence.lock().unwrap().current_round.as_str().to_string();
                 tray::update_icon(&tray, &rt, false, 0.0);
                 last_tray_progress = -1.0;
 
                 // Broadcast round-change to any connected WebSocket clients.
                 if let Some(ws) = app.try_state::<Arc<WsState>>() {
-                    let snap = build_snapshot(&sequence, &settings, &shared);
+                    let snap = build_snapshot(&sequence, &settings, &shared, &db);
                     websocket::broadcast_round_change(&ws, snap);
                 }
 
                 // Auto-start if configured.
-                // 强提醒开启时，下一个番茄必须手动开始（建立「该工作了」的行为关联）。
+                // 强提醒开启时，下一个番茄必须手动开始（建立「该工作了」的行为关联）�?
                 let require_manual_work = {
                     let s = settings.lock().unwrap();
                     s.reminder_enabled && s.reminder_require_manual_work
                 };
-                // 用户已从强提醒里明确要求立即开始：跳过休息时也照办。
+                // 用户已从强提醒里明确要求立即开始：跳过休息时也照办�?
                 let forced_work = {
                     let mut s = shared.lock().unwrap();
                     let forced = s.force_work && next_round == RoundType::Work;
@@ -462,7 +469,7 @@ fn listen_events(
                     tray::update_menu_items(&tray, false, false);
                 }
 
-                // 工作段自然结束（非手动跳过）：触发结束强提醒。
+                // 工作段自然结束（非手动跳过）：触发结束强提醒�?
                 if completed_round == RoundType::Work.as_str() && !was_skipped {
                     let s = settings.lock().unwrap().clone();
                     crate::reminder::on_work_completed(&app, &s);
@@ -523,7 +530,7 @@ fn listen_events(
                 log::debug!("[timer] idle");
                 // Abandon the active session (leave DB row as-is).
                 current_session_id = None;
-                // 用户主动重置：结束强提醒窗口期
+                // 用户主动重置：结束强提醒窗口�?
                 crate::reminder::end(&app);
 
                 {
@@ -533,7 +540,7 @@ fn listen_events(
                     s.is_paused = false;
                     s.force_work = false;
                 }
-                let snapshot = build_snapshot(&sequence, &settings, &shared);
+                let snapshot = build_snapshot(&sequence, &settings, &shared, &db);
                 let _ = app.emit("timer:reset", snapshot);
                 if let Some(ws) = app.try_state::<Arc<WsState>>() {
                     websocket::broadcast_reset(&ws);
@@ -589,6 +596,7 @@ fn build_snapshot(
     sequence: &Arc<Mutex<SequenceState>>,
     settings: &Arc<Mutex<Settings>>,
     shared: &Arc<Mutex<TimerShared>>,
+    db: &DbState,
 ) -> TimerSnapshot {
     let seq = sequence.lock().unwrap();
     let s = settings.lock().unwrap();
@@ -604,5 +612,19 @@ fn build_snapshot(
         work_round_number: seq.work_round_number,
         work_rounds_total: seq.work_rounds_total,
         session_work_count: seq.session_work_count,
+        completed_today: completed_today(db),
     }
+}
+
+/// 今天真实完成的番茄数（跳�?重置不计入）�?
+///
+/// 计时页显示的番茄数必须与历史统计一致，因此统一从数据库读，
+/// 而不是用内存里的轮次计数（轮次在跳过时也会递增）�?
+fn completed_today(db: &DbState) -> u32 {
+    let Ok(conn) = db.lock() else {
+        return 0;
+    };
+    queries::get_daily_stats(&conn)
+        .map(|s| s.rounds)
+        .unwrap_or(0)
 }

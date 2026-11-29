@@ -79,6 +79,8 @@ data class Settings(
     val requireManualWork: Boolean = true,
     val shortBreaksEnabled: Boolean = true,
     val longBreaksEnabled: Boolean = true,
+    /** 表盘样式：true = 倒计时（弧从满到空），false = 正计时（弧从空到满）。 */
+    val dialCountdown: Boolean = true,
     // 提醒
     val reminderEnabled: Boolean = true,
     val reminderIntervalMins: Int = 10,
@@ -152,6 +154,7 @@ class SettingsStore(private val context: Context) {
             requireManualWork = p[K.requireManualWork] ?: true,
             shortBreaksEnabled = p[K.shortBreaksEnabled] ?: true,
             longBreaksEnabled = p[K.longBreaksEnabled] ?: true,
+            dialCountdown = p[K.dialCountdown] ?: true,
             reminderEnabled = p[K.reminderEnabled] ?: true,
             reminderIntervalMins = p[K.reminderIntervalMins] ?: 10,
             reminderFullscreen = p[K.reminderFullscreen] ?: true,
@@ -208,6 +211,7 @@ class SettingsStore(private val context: Context) {
         val requireManualWork = booleanPreferencesKey("require_manual_work")
         val shortBreaksEnabled = booleanPreferencesKey("short_breaks_enabled")
         val longBreaksEnabled = booleanPreferencesKey("long_breaks_enabled")
+        val dialCountdown = booleanPreferencesKey("dial_countdown")
         val reminderEnabled = booleanPreferencesKey("reminder_enabled")
         val reminderIntervalMins = intPreferencesKey("reminder_interval_mins")
         val reminderFullscreen = booleanPreferencesKey("reminder_fullscreen")

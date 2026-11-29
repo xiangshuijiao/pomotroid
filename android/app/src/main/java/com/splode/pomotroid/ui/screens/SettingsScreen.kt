@@ -112,6 +112,12 @@ fun SettingsScreen(
                 checked = settings.longBreaksEnabled,
                 onChange = { onBool("long_breaks_enabled", it) },
             )
+            ToggleRow(
+                label = "倒计时表盘",
+                description = "开启后进度弧从满到空；关闭则从空到满（正计时）",
+                checked = settings.dialCountdown,
+                onChange = { onBool("dial_countdown", it) },
+            )
         }
 
         Spacer(Modifier.height(20.dp))
@@ -267,6 +273,16 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(20.dp))
 
+        // ---------------- 权限与后台运行（折叠） ----------------
+        CollapsibleSection(
+            title = "权限与后台运行",
+            subtitle = "后台计时、锁屏强提醒、开机自启动",
+        ) {
+            PermissionsSection()
+        }
+
+        Spacer(Modifier.height(20.dp))
+
         // ---------------- 外观 ----------------
         SectionTitle("外观")
         Group {
@@ -309,6 +325,59 @@ private fun Group(content: @Composable () -> Unit) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(vertical = 4.dp)) { content() }
+    }
+}
+
+/** 可折叠分组：默认收起，点标题展开。用于把权限清单缩略进设置页。 */
+@Composable
+private fun CollapsibleSection(
+    title: String,
+    subtitle: String,
+    initiallyExpanded: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    val c = themeColors
+    var expanded by remember { mutableStateOf(initiallyExpanded) }
+
+    Column {
+        SectionTitle(title)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = c.foreground.copy(alpha = 0.04f)),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { expanded = !expanded }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(title, fontSize = 14.sp, color = c.foreground)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            subtitle,
+                            fontSize = 11.sp,
+                            color = c.foreground.copy(alpha = 0.5f),
+                        )
+                    }
+                    Text(
+                        text = if (expanded) "收起" else "展开",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = c.focusRound,
+                    )
+                }
+                if (expanded) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                        content()
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+            }
+        }
     }
 }
 

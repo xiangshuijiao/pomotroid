@@ -2,9 +2,9 @@ package com.splode.pomotroid.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -26,7 +25,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -41,8 +39,11 @@ import java.util.Calendar
  * GitHub 贡献图风格的年视图热力图。
  *
  * 手机上横向 53 列放不下，改为**竖排**布局：每周一行（7 格），
- * 从上到下按时间顺序排列，月份标签在左侧。这样既不需要横向滚动，
- * 也不会出现标签被裁切的问题，视觉上更接近「时间轴」。
+ * 采用 GitHub 贡献图风格的**横向**布局：每周一列（7 格），
+ * 月份标签在顶部，星期标签在左侧。
+ *
+ * 手机上 53 列无法在一屏内看清，因此格子用固定尺寸并支持横向滚动，
+ * 启动时自动滚动到当前周附近，避免用户手动找。
  */
 @Composable
 fun Heatmap(
@@ -55,9 +56,12 @@ fun Heatmap(
 
     val grid = remember(year, byDate) { buildGrid(year, byDate) }
     val gap = 3.dp
+    val cell = 12.dp
+    val dowLabelWidth = 18.dp
+    val monthLabelHeight = 14.dp
     val scrollState = rememberScrollState()
 
-    // 自动定位到当前周
+    // 当前周所在的列索引，用于自动滚动定位
     val todayWeek = remember(year, grid) {
         val cal = Calendar.getInstance()
         val todayStr = "%04d-%02d-%02d".format(
@@ -67,65 +71,94 @@ fun Heatmap(
         )
         grid.weeks.indexOfFirst { week -> week.any { it.date == todayStr } }
     }
+    val stridePx = with(LocalDensity.current) { (cell + gap).toPx() }
+    LaunchedEffect(year, todayWeek, stridePx) {
+        if (todayWeek >= 0) {
+            // 让当前周落在可视区偏右位置，左侧留出上下文
+            val target = (todayWeek * stridePx - stridePx * 8).toInt().coerceAtLeast(0)
+            scrollState.scrollTo(target)
+        } else {
+            scrollState.scrollTo(0)
+        }
+    }
 
     var tooltip by remember { mutableStateOf<Pair<String, Int>?>(null) }
 
     Column(modifier = modifier) {
-        // 竖排：每周一行，左侧月份标签 + 7 个格子。
-        // 格子尺寸按可用宽度自适应，避免右侧留白。
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val labelWidth = 30.dp
-            val cell = ((maxWidth - labelWidth - gap * 7) / 7).coerceIn(10.dp, 40.dp)
-            val rowHeightPx = with(LocalDensity.current) { (cell + gap).toPx() }
-
-            LaunchedEffect(year, todayWeek, rowHeightPx) {
-                if (todayWeek >= 0) {
-                    // 让当前周大致落在可视区中部
-                    val target = (todayWeek * rowHeightPx - rowHeightPx * 6).toInt().coerceAtLeast(0)
-                    scrollState.scrollTo(target)
-                } else {
-                    scrollState.scrollTo(0)
+        Row {
+            // 左侧固定的星期标签列（顶部留出月份标签高度）
+            Column(modifier = Modifier.width(dowLabelWidth)) {
+                Spacer(Modifier.height(monthLabelHeight + 3.dp))
+                for (dow in 0 until 7) {
+                    Box(
+                        modifier = Modifier.height(cell),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        val label = dowLabel(dow)
+                        if (label.isNotEmpty()) {
+                            Text(
+                                text = label,
+                                fontSize = 8.sp,
+                                color = c.foreground.copy(alpha = 0.5f),
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    if (dow < 6) Spacer(Modifier.height(gap))
                 }
             }
 
-            Column(
+            // 右侧可横向滚动的网格：每周一列
+            Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(220.dp)
-                    .verticalScroll(scrollState),
-                verticalArrangement = Arrangement.spacedBy(gap),
+                    .weight(1f)
+                    .horizontalScroll(scrollState),
+                horizontalArrangement = Arrangement.spacedBy(gap),
             ) {
                 grid.weeks.forEachIndexed { weekIndex, week ->
                     val monthLabel = grid.months.firstOrNull { it.first == weekIndex }?.second
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(gap),
-                    ) {
-                        // 月份标签固定宽度，避免格子错位
-                        Box(modifier = Modifier.width(labelWidth), contentAlignment = Alignment.CenterEnd) {
+                    Column {
+                        // 月份标签（固定高度，保证所有列对齐）
+                        Box(
+                            modifier = Modifier.height(monthLabelHeight),
+                            contentAlignment = Alignment.BottomStart,
+                        ) {
                             if (monthLabel != null) {
                                 Text(
                                     text = monthLabel,
-                                    fontSize = 9.sp,
+                                    fontSize = 8.sp,
                                     color = c.foreground.copy(alpha = 0.55f),
                                     maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }
-                        week.forEach { day ->
-                            Box(
-                                modifier = Modifier
-                                    .size(cell)
-                                    .clip(RoundedCornerShape(3.dp))
-                                    .background(levelColor(day.level, c.heat0, c.heat1, c.heat2, c.heat3))
-                                    .pointerInput(day.date) {
-                                        detectTapGestures(
-                                            onTap = {
-                                                tooltip = if (day.dimmed) null else day.date to day.count
-                                            }
+                        Spacer(Modifier.height(3.dp))
+
+                        // 7 天
+                        for (dow in 0 until 7) {
+                            val day = week.getOrNull(dow)
+                            if (day == null) {
+                                Box(modifier = Modifier.size(cell))
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(cell)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(
+                                            levelColor(day.level, c.heat0, c.heat1, c.heat2, c.heat3)
                                         )
-                                    }
-                            )
+                                        .pointerInput(day.date) {
+                                            detectTapGestures(
+                                                onTap = {
+                                                    tooltip =
+                                                        if (day.dimmed) null else day.date to day.count
+                                                }
+                                            )
+                                        }
+                                )
+                            }
+                            if (dow < 6) Spacer(Modifier.height(gap))
                         }
                     }
                 }

@@ -22,6 +22,8 @@
   ];
 
   const SNOOZE_PRESETS = [1, 3, 5, 12, 24];
+  /** 自定义静默小时数（1–24），0 表示不启用自定义。 */
+  let customSnooze = $state(0);
 
   let windows = $state<Window[]>([]);
   let workday = $state<WorkdayInfo | null>(null);
@@ -158,7 +160,19 @@
           <button onclick={() => doSnooze(m)} disabled={busy}>{m}h</button>
         {/each}
       </div>
-      <p class="hint small">最长 24 小时，到期自动恢复提醒。</p>
+      <div class="snooze-custom">
+        <input
+          type="range"
+          min="1"
+          max="24"
+          step="1"
+          bind:value={customSnooze}
+          aria-label="自定义静默小时数"
+        />
+        <span class="custom-val">{customSnooze}h</span>
+        <button onclick={() => doSnooze(customSnooze)} disabled={busy}>确定</button>
+      </div>
+      <p class="hint small">可自由选择 1–24 小时，到期自动恢复提醒。</p>
     {/if}
   </div>
 </div>
@@ -311,6 +325,41 @@
   }
 
   .snooze-btns button:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  .snooze-custom {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 4px;
+  }
+
+  .snooze-custom input[type='range'] {
+    flex: 1;
+    accent-color: var(--color-focus-round);
+  }
+
+  .custom-val {
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    color: var(--color-focus-round);
+    min-width: 28px;
+  }
+
+  .snooze-custom button {
+    padding: 5px 12px;
+    border: none;
+    border-radius: 8px;
+    background: var(--color-focus-round);
+    color: var(--color-background);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .snooze-custom button:disabled {
     opacity: 0.4;
     cursor: default;
   }

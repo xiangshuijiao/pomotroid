@@ -332,8 +332,16 @@ mod tests {
         let (handle, rx) = spawn(6, TICK);
         handle.send(TimerCommand::Start);
 
-        // Let 2 ticks fire, then pause.
-        std::thread::sleep(TICK * 2 + TICK / 2);
+        // 等到收到至少 2 个 Tick 再暂停，避免固定 sleep 在负载高时时序漂移。
+        let mut ticks = 0;
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while ticks < 2 && std::time::Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(TimerEvent::Tick { .. }) => ticks += 1,
+                Ok(_) => {}
+                Err(_) => {}
+            }
+        }
         handle.send(TimerCommand::Pause);
 
         // Collect events so far.
@@ -344,10 +352,11 @@ mod tests {
             .iter()
             .filter(|e| matches!(e, TimerEvent::Paused { .. }))
             .count();
-        let ticks_before_pause = events_before_resume
-            .iter()
-            .filter(|e| matches!(e, TimerEvent::Tick { .. }))
-            .count();
+        let ticks_before_pause = ticks
+            + events_before_resume
+                .iter()
+                .filter(|e| matches!(e, TimerEvent::Tick { .. }))
+                .count();
         assert_eq!(paused, 1, "expected 1 Paused event");
         assert!(ticks_before_pause >= 2, "should have at least 2 ticks before pause");
 
@@ -413,8 +422,14 @@ mod tests {
         let (handle, rx) = spawn(10, TICK);
         handle.send(TimerCommand::Start);
 
-        // Let 3 ticks fire, then suspend.
-        std::thread::sleep(TICK * 3 + TICK / 2);
+        // 等到至少 3 个 Tick 再挂起，避免固定 sleep 在负载高时时序漂移。
+        let mut ticks = 0;
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while ticks < 3 && std::time::Instant::now() < deadline {
+            if let Ok(TimerEvent::Tick { .. }) = rx.recv_timeout(Duration::from_millis(150)) {
+                ticks += 1;
+            }
+        }
         handle.send(TimerCommand::Suspend);
 
         let before = drain(&rx);

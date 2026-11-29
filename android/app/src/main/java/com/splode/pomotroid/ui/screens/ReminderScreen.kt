@@ -6,6 +6,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.splode.pomotroid.ui.theme.themeColors
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 
 /**
  * 番茄结束强提醒界面。
@@ -59,6 +61,7 @@ fun ReminderScreen(
     autoDismissSecs: Int,
     onStartNextWork: () -> Unit,
     onDismiss: () -> Unit,
+    onSnooze: (Int) -> Unit = {},
 ) {
     val c = themeColors
     val accent = c.focusRound
@@ -185,6 +188,98 @@ fun ReminderScreen(
                     color = c.foreground.copy(alpha = 0.5f),
                 )
             }
+
+            Spacer(Modifier.height(20.dp))
+
+            // 临时静默：直接在提醒界面里配置，不必再进设置
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(c.foreground.copy(alpha = 0.08f))
+            )
+
+            Spacer(Modifier.height(16.dp))
+
+            Text(
+                text = "临时静默提醒",
+                fontSize = 11.sp,
+                letterSpacing = 1.sp,
+                color = c.foreground.copy(alpha = 0.45f),
+            )
+
+            Spacer(Modifier.height(10.dp))
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(1, 3, 5, 12, 24).forEach { h ->
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(19.dp))
+                            .background(c.foreground.copy(alpha = 0.08f))
+                            .clickable { onSnooze(h) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "${h}h",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.foreground.copy(alpha = 0.8f),
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // 自定义 1–24 小时
+            var custom by remember { mutableIntStateOf(6) }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                androidx.compose.material3.Slider(
+                    value = custom.toFloat(),
+                    onValueChange = { custom = it.roundToInt() },
+                    valueRange = 1f..24f,
+                    steps = 22,
+                    modifier = Modifier.weight(1f),
+                    colors = androidx.compose.material3.SliderDefaults.colors(
+                        thumbColor = c.focusRound,
+                        activeTrackColor = c.focusRound,
+                    ),
+                )
+                Text(
+                    "${custom}h",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = c.focusRound,
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(c.focusRound)
+                        .clickable { onSnooze(custom) }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                ) {
+                    Text(
+                        "确定",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.background,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+
+            Text(
+                text = "可自由选择 1–24 小时，到期自动恢复提醒",
+                fontSize = 10.sp,
+                color = c.foreground.copy(alpha = 0.35f),
+            )
         }
     }
 }

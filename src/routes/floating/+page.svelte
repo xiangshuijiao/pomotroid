@@ -43,9 +43,12 @@
   );
 
   let progress = $derived(snap.total_secs > 0 ? snap.elapsed_secs / snap.total_secs : 0);
+  // 与主界面表盘保持一致：`dial_countdown` 为 true 时弧从满到空（倒计时），
+  // 否则从空到满（正计时）。悬浮球此前固定用正计时，与主界面不一致。
+  let countdown = $derived($settings.dial_countdown);
   let dashOffset = tweened(CIRCUMFERENCE, { duration: 700, easing: cubicOut });
   $effect(() => {
-    dashOffset.set(CIRCUMFERENCE * (1 - progress));
+    dashOffset.set(countdown ? CIRCUMFERENCE * progress : CIRCUMFERENCE * (1 - progress));
   });
 
   // 悬浮球只用颜色表达状态，不显示文字：

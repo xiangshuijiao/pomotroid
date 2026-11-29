@@ -19,6 +19,7 @@ import com.splode.pomotroid.PomotroidApp
 import com.splode.pomotroid.ui.screens.ReminderScreen
 import com.splode.pomotroid.ui.theme.PomotroidTheme
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
 /**
@@ -66,6 +67,15 @@ class ReminderActivity : ComponentActivity() {
                         finish()
                     },
                     onDismiss = { finish() },
+                    onSnooze = { hours ->
+                        val app = applicationContext as? PomotroidApp
+                        app?.appScope?.launch {
+                            val until = System.currentTimeMillis() / 1000 + hours * 3600L
+                            app.settingsStore.setLong("quiet_snooze_until", until)
+                        }
+                        ReminderScheduler.cancel(this)
+                        finish()
+                    },
                 )
             }
         }

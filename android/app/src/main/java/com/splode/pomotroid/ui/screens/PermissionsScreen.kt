@@ -51,13 +51,40 @@ import androidx.compose.runtime.DisposableEffect
 import com.splode.pomotroid.ui.theme.themeColors
 
 /**
- * 权限引导页。
+ * 权限引导页（独立页面版本，保留供需要时使用）。
  *
  * 番茄钟要在后台长期运行、锁屏也能强提醒，需要一串系统授权。
  * 这里逐项列出并给出「去授权」入口，用户能一眼看到还缺什么。
  */
 @Composable
 fun PermissionsScreen(modifier: Modifier = Modifier) {
+    val c = themeColors
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+    ) {
+        Text("权限与后台运行", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = c.foreground)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "番茄钟需要在后台持续计时，并在番茄结束时全屏提醒你。请完成以下授权，否则提醒可能被系统拦截。",
+            fontSize = 12.sp,
+            color = c.foreground.copy(alpha = 0.55f),
+        )
+        Spacer(Modifier.height(20.dp))
+        PermissionsSection()
+        Spacer(Modifier.height(40.dp))
+    }
+}
+
+/**
+ * 权限清单（可嵌入设置页）。
+ *
+ * 从系统设置返回时自动刷新状态，因此用户授权完回来能立刻看到勾选。
+ */
+@Composable
+fun PermissionsSection(modifier: Modifier = Modifier) {
     val c = themeColors
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -73,35 +100,31 @@ fun PermissionsScreen(modifier: Modifier = Modifier) {
     }
 
     val items = remember(tick) { buildPermissionItems(context) }
+    val missing = items.count { !it.granted }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp),
-    ) {
-        Text("权限与后台运行", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = c.foreground)
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "番茄钟需要在后台持续计时，并在番茄结束时全屏提醒你。请完成以下授权，否则提醒可能被系统拦截。",
-            fontSize = 12.sp,
-            color = c.foreground.copy(alpha = 0.55f),
-        )
-        Spacer(Modifier.height(20.dp))
+    Column(modifier = modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = if (missing == 0) "全部已授权" else "还有 $missing 项待授权",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (missing == 0) c.shortRound else c.focusRound,
+            )
+        }
+        Spacer(Modifier.height(10.dp))
 
         items.forEach { item ->
             PermissionRow(item)
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(6.dp))
         Text(
             "提示：部分国产系统（MIUI / EMUI / ColorOS 等）还需要在「电池」或「应用启动管理」里" +
                 "把本应用设为「允许后台活动 / 自启动」，否则系统仍可能杀掉后台进程。",
             fontSize = 11.sp,
             color = c.foreground.copy(alpha = 0.45f),
         )
-        Spacer(Modifier.height(40.dp))
     }
 }
 
@@ -279,6 +302,71 @@ private fun buildPermissionItems(context: Context): List<PermissionItem> {
             )
         )
     }
+
+    // 6. 开机自启动（国产 ROM 普遍需要手动开启，系统没有统一 API 可查询）
+    items.add(
+        PermissionItem(
+            title = "开机自启动",
+            description = "重启手机后自动恢复计时与提醒（需在系统「自启动管理」中允许）",
+            granted = false,
+            action = {
+                // 依次尝试各厂商的自启动管理页，全部失败则打开应用详情页
+                val candidates = listOf(
+                    // 小米 / Redmi
+                    android.content.ComponentName(
+                        "com.miui.securitycenter",
+                        "com.miui.permcenter.autostart.AutoStartManagementActivity",
+                    ),
+                    // 华为 / 荣耀
+                    android.content.ComponentName(
+                        "com.huawei.systemmanager",
+                        "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+                    ),
+                    // OPPO / realme
+                    android.content.ComponentName(
+                        "com.coloros.safecenter",
+                        "com.coloros.safecenter.permission.startup.StartupAppListActivity",
+                    ),
+                    // vivo / iQOO
+                    android.content.ComponentName(
+                        "com.vivo.permissionmanager",
+                        "com.vivo.permissionmanager.activity.BgStartUpManagerActivity",
+                    ),
+                    // 魅族
+                    android.content.ComponentName(
+                        "com.meizu.safe",
+                        "com.meizu.safe.permission.SmartBGActivity",
+                    ),
+                )
+                var opened = false
+                for (cn in candidates) {
+                    val ok = runCatching {
+                        context.startActivity(
+                            Intent().apply {
+                                component = cn
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                        )
+                        true
+                    }.getOrDefault(false)
+                    if (ok) {
+                        opened = true
+                        break
+                    }
+                }
+                if (!opened) {
+                    runCatching {
+                        context.startActivity(
+                            Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = Uri.parse("package:${context.packageName}")
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                        )
+                    }
+                }
+            },
+        )
+    )
 
     return items
 }

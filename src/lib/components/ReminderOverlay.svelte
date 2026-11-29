@@ -11,14 +11,41 @@
     onReminderHide,
     reminderDismiss,
     reminderStartNextWork,
+    quietSnooze,
   } from '$lib/ipc';
   import type { ReminderPayload } from '$lib/types';
   import * as m from '$paraglide/messages.js';
+
+  /** 临时静默可选时长（小时），最长 24 小时。 */
+  const SNOOZE_HOURS = [1, 3, 5, 12, 24];
 
   let payload = $state<ReminderPayload | null>(null);
   let shownAt = $state(Date.now());
   let now = $state(Date.now());
   let autoDismissTimer: ReturnType<typeof setTimeout> | null = null;
+  let snoozeHours = $state(0);
+  let snoozing = $state(false);
+  let snoozeMessage = $state('');
+
+  async function handleSnooze(hours: number) {
+    if (snoozing) return;
+    snoozing = true;
+    snoozeHours = hours;
+    try {
+      await quietSnooze(hours * 60);
+      snoozeMessage = `已静默 ${hours} 小时，期间不再弹提醒`;
+      // 静默后立即收起当前提醒
+      setTimeout(() => {
+        hide();
+        snoozeMessage = '';
+        snoozeHours = 0;
+      }, 900);
+    } catch (e) {
+      snoozeMessage = `设置失败：${e}`;
+    } finally {
+      snoozing = false;
+    }
+  }
 
   function clearAutoDismiss() {
     if (autoDismissTimer !== null) {
@@ -125,6 +152,26 @@
         <button class="reminder-secondary" onclick={handleDismiss}>
           {m.reminder_later({ mins: Math.round(payload.interval_secs / 60) })}
         </button>
+      </div>
+
+      <!-- 临时静默：直接在提醒界面里配置，不必再进设置 -->
+      <div class="reminder-snooze">
+        <span class="reminder-snooze-label">临时静默提醒</span>
+        <div class="reminder-snooze-options">
+          {#each SNOOZE_HOURS as h}
+            <button
+              class="reminder-snooze-btn"
+              class:active={snoozeHours === h}
+              onclick={() => handleSnooze(h)}
+              disabled={snoozing}
+            >
+              {h}h
+            </button>
+          {/each}
+        </div>
+        {#if snoozeMessage}
+          <p class="reminder-snooze-note">{snoozeMessage}</p>
+        {/if}
       </div>
 
       <p class="reminder-hint">{m.reminder_hint()}</p>
@@ -252,6 +299,69 @@
     margin: 24px 0 0;
     font-size: 0.75rem;
     opacity: 0.55;
+  }
+
+  /* ── 临时静默 ─────────────────────────────────────────── */
+  .reminder-snooze {
+    margin-top: 26px;
+    padding-top: 20px;
+    border-top: 1px solid var(--color-separator);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .reminder-snooze-label {
+    font-size: 0.72rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    opacity: 0.5;
+  }
+
+  .reminder-snooze-options {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  .reminder-snooze-btn {
+    min-width: 56px;
+    padding: 8px 14px;
+    border: 1px solid var(--color-separator);
+    border-radius: 18px;
+    background: none;
+    color: var(--color-foreground);
+    font-size: 0.82rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition:
+      background 0.15s,
+      border-color 0.15s,
+      color 0.15s;
+  }
+
+  .reminder-snooze-btn:hover:not(:disabled) {
+    background: color-mix(in oklch, var(--color-focus-round) 14%, transparent);
+    border-color: var(--color-focus-round);
+  }
+
+  .reminder-snooze-btn.active {
+    background: var(--color-focus-round);
+    border-color: var(--color-focus-round);
+    color: var(--color-background);
+  }
+
+  .reminder-snooze-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .reminder-snooze-note {
+    margin: 0;
+    font-size: 0.75rem;
+    color: var(--color-focus-round);
   }
 
   @keyframes reminder-bounce {

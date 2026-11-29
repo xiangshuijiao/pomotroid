@@ -104,10 +104,12 @@
   }
 
   // --- 阿里云 OSS 云同步 ---
+  // 最小化配置：只需 AccessKey ID / Secret + Bucket。
+  // Endpoint 由 Bucket 自动推断，轮询间隔固定 10 分钟（内部常量）。
   let syncAccessKeyId = $state('');
   let syncAccessKeySecret = $state('');
   let syncBucket = $state('');
-  let syncInterval = $state(10);
+  const syncInterval = 10;
   let syncHasSecret = $state(false);
   let syncBusy = $state(false);
   let syncMessage = $state('');
@@ -118,7 +120,6 @@
       const cfg = await syncGetConfig();
       syncAccessKeyId = cfg.access_key_id;
       syncBucket = cfg.bucket;
-      syncInterval = cfg.interval_mins;
       syncHasSecret = cfg.has_secret;
     } catch {
       /* 非 Tauri 环境忽略 */
@@ -416,17 +417,6 @@
         type="text"
         placeholder="my-pomotroid"
         bind:value={syncBucket}
-        onblur={saveSyncConfig}
-      />
-    </div>
-    <div class="sync-row">
-      <span class="sync-label">轮询间隔（分钟）</span>
-      <input
-        class="sync-input sync-input--num"
-        type="number"
-        min="1"
-        max="1440"
-        bind:value={syncInterval}
         onblur={saveSyncConfig}
       />
     </div>

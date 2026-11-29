@@ -85,6 +85,7 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
     private var state by mutableStateOf(TimerState())
     private var opacity by mutableStateOf(0.9f)
     private var ballSize by mutableStateOf(120)
+    private var countdown by mutableStateOf(true)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -104,6 +105,7 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
             app.settings.collectLatest { s ->
                 opacity = (s.floatingBallOpacity / 100f).coerceIn(0.2f, 1f)
                 ballSize = s.floatingBallSize
+                countdown = s.dialCountdown
                 updateSize()
             }
         }
@@ -146,6 +148,7 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
                         state = state,
                         opacity = opacity,
                         ballSize = ballSize,
+                        countdown = countdown,
                         onTap = { openMain() },
                     )
                 }
@@ -171,8 +174,8 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
      * 拖动：记录按下时的窗口坐标与手指原始坐标，移动时用差值直接更新。
      * 不做 DPI 换算，也不做异步查询，因此完全跟手。
      *
-     * 松手时若靠近左右边缘，自动吸附到边缘并半隐藏（只露出一条竖边），
-     * 避免出现「只显示一小半」的尴尬状态；点击露出的部分即可展开。
+     * 松手后只在**靠近边缘**时才吸附折叠；拖到屏幕中间就停在中间，
+     * 不能强行靠边——那违背用户预期（用户明确把球拖到中间就是要它待在中间）。
      */
     private fun attachDrag(v: View) {
         var downRawX = 0f
@@ -216,7 +219,7 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
                             v.performClick()
                         }
                     } else {
-                        snapToEdge()
+                        settleAfterDrag()
                     }
                     true
                 }
@@ -233,26 +236,39 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
     /** 是否处于「吸附到边缘、半隐藏」状态。 */
     private var collapsed = false
 
-    /** 松手后吸附到最近的左右边缘。 */
-    private fun snapToEdge() {
+    /**
+     * 松手后的落位：
+     * - 球心落在屏幕左右各 15% 的「吸附区」内 → 吸附折叠到该侧；
+     * - 否则完全留在屏幕内，保持用户拖到的位置。
+     */
+    private fun settleAfterDrag() {
         val v = view ?: return
         val p = params ?: return
         val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
         val sizePx = p.width
         val margin = dp(4)
 
-        // 判断离哪边更近
-        val centerX = p.x + sizePx / 2
-        val toLeft = centerX < screenW / 2
-
-        // 折叠时只露出约 40% 宽度，形成一条可点击的竖边
-        val visible = (sizePx * 0.4f).toInt()
-        p.x = if (toLeft) -(sizePx - visible) else screenW - visible
-        collapsed = true
-
-        // 纵向夹在屏幕内
-        val screenH = resources.displayMetrics.heightPixels
+        // 纵向始终夹在屏幕内，避免拖出可视区
         p.y = p.y.coerceIn(margin, (screenH - sizePx - margin).coerceAtLeast(margin))
+
+        val centerX = p.x + sizePx / 2
+        val edgeZone = (screenW * 0.15f).toInt()
+
+        if (centerX < edgeZone) {
+            // 吸附到左边缘并折叠
+            val visible = (sizePx * 0.4f).toInt()
+            p.x = -(sizePx - visible)
+            collapsed = true
+        } else if (centerX > screenW - edgeZone) {
+            val visible = (sizePx * 0.4f).toInt()
+            p.x = screenW - visible
+            collapsed = true
+        } else {
+            // 中间区域：完全可见，不折叠
+            p.x = p.x.coerceIn(margin, (screenW - sizePx - margin).coerceAtLeast(margin))
+            collapsed = false
+        }
 
         runCatching { wm.updateViewLayout(v, p) }
     }
@@ -327,6 +343,7 @@ private fun FloatingBallContent(
     state: TimerState,
     opacity: Float,
     ballSize: Int,
+    countdown: Boolean,
     onTap: () -> Unit,
 ) {
     val accent = when (state.roundType) {
@@ -340,6 +357,9 @@ private fun FloatingBallContent(
     val ringSize = (ballSize - 8).coerceAtLeast(40).dp
     val stroke = (ballSize * 0.06f).coerceIn(2f, 8f).dp
 
+    // 与主界面表盘保持一致：倒计时模式下弧从满到空，否则从空到满。
+    val ringProgress = if (countdown) 1f - state.progress else state.progress
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -348,7 +368,7 @@ private fun FloatingBallContent(
         contentAlignment = Alignment.Center,
     ) {
         TimerRing(
-            progress = state.progress,
+            progress = ringProgress,
             timeText = timeText,
             label = "",
             accent = accent,

@@ -42,6 +42,67 @@ use commands::{
     window_set_visibility,
 };
 
+/// 解析数据目录。
+///
+/// 默认用 Tauri 的 `app_data_dir`（`%APPDATA%\com.splode.pomotroid`），
+/// 但该目录会被 NSIS 卸载器在「卸载后安装」流程里删除，导致升级丢数据。
+///
+/// 因此改用**独立目录** `%APPDATA%\Pomotroid`（不含 bundle id），
+/// 卸载器只清理 `%APPDATA%\com.splode.pomotroid`，不会碰这里。
+/// 首次启动时若旧目录有数据则自动迁移过来。
+fn resolve_data_dir(app: &tauri::App) -> std::path::PathBuf {
+    let legacy = app.path().app_data_dir().ok();
+
+    // 新目录：%APPDATA%\Pomotroid
+    let new_dir = legacy
+        .as_ref()
+        .and_then(|p| p.parent().map(|parent| parent.join("Pomotroid")))
+        .unwrap_or_else(|| std::path::PathBuf::from("Pomotroid"));
+
+    if let Err(e) = std::fs::create_dir_all(&new_dir) {
+        log::error!("[app] failed to create data dir {}: {e}", new_dir.display());
+        // 退回到旧目录，至少能跑起来
+        return legacy.unwrap_or(new_dir);
+    }
+
+    // 一次性迁移：新目录还没有数据库，但旧目录有 → 复制过来
+    if let Some(old) = legacy {
+        let new_db = new_dir.join("pomotroid.db");
+        let old_db = old.join("pomotroid.db");
+        if !new_db.exists() && old_db.exists() {
+            log::info!(
+                "[app] migrating data from {} to {}",
+                old.display(),
+                new_dir.display()
+            );
+            if let Err(e) = copy_dir_contents(&old, &new_dir) {
+                log::error!("[app] data migration failed: {e}");
+            }
+        }
+    }
+
+    new_dir
+}
+
+/// 递归复制目录内容（不删除源目录，便于回滚）。
+fn copy_dir_contents(
+    from: &std::path::Path,
+    to: &std::path::Path,
+) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let src = entry.path();
+        let dst = to.join(entry.file_name());
+        if src.is_dir() {
+            std::fs::create_dir_all(&dst)?;
+            copy_dir_contents(&src, &dst)?;
+        } else {
+            std::fs::copy(&src, &dst)?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -64,10 +125,7 @@ pub fn run() {
                 log::error!("PANIC: {info}");
             }));
 
-            let app_data_dir = app
-                .path()
-                .app_data_dir()
-                .expect("failed to resolve app data directory");
+            let app_data_dir = resolve_data_dir(app);
 
             std::fs::create_dir_all(&app_data_dir)
                 .expect("failed to create app data directory");

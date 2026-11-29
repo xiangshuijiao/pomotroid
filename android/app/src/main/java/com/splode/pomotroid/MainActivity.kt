@@ -20,7 +20,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Timer
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -47,7 +46,6 @@ import com.splode.pomotroid.floating.FloatingBallService
 import com.splode.pomotroid.reminder.ReminderScheduler
 import com.splode.pomotroid.settings.Settings
 import com.splode.pomotroid.timer.TimerService
-import com.splode.pomotroid.ui.screens.PermissionsScreen
 import com.splode.pomotroid.ui.screens.SettingsScreen
 import com.splode.pomotroid.ui.screens.StatsScreen
 import com.splode.pomotroid.ui.screens.TimerScreen
@@ -169,7 +167,6 @@ private fun MainScaffold(
                 NavItem("计时", Icons.Default.Timer, tab == 0) { tab = 0 }
                 NavItem("统计", Icons.Default.BarChart, tab == 1) { tab = 1 }
                 NavItem("设置", Icons.Default.Settings, tab == 2) { tab = 2 }
-                NavItem("权限", Icons.Default.Warning, tab == 3) { tab = 3 }
             }
         },
     ) { padding ->
@@ -177,6 +174,7 @@ private fun MainScaffold(
             when (tab) {
                 0 -> TimerScreen(
                     state = timerState,
+                    countdown = settings.dialCountdown,
                     onToggle = onToggle,
                     onReset = onReset,
                     onSkip = onSkip,
@@ -194,7 +192,12 @@ private fun MainScaffold(
                     onBool = onBool,
                     onString = onString,
                 )
-                else -> PermissionsScreen()
+                else -> SettingsScreen(
+                    settings = settings,
+                    onInt = onInt,
+                    onBool = onBool,
+                    onString = onString,
+                )
             }
         }
     }
