@@ -119,6 +119,24 @@ export const syncNow = () => invoke<SyncResult>('sync_now');
 export const syncPull = () => invoke<SyncResult>('sync_pull');
 export const syncPush = () => invoke<SyncResult>('sync_push');
 
+// --- 静默时段 / 法定工作日 ---
+
+export interface WorkdayInfo {
+  date: string;
+  is_workday: boolean;
+  from_cache: boolean;
+}
+
+export interface SnoozeState {
+  until: number;
+  active: boolean;
+  remaining_secs: number;
+}
+
+export const workdayToday = () => invoke<WorkdayInfo>('workday_today');
+export const quietSnooze = (minutes: number) => invoke<number>('quiet_snooze', { minutes });
+export const quietSnoozeState = () => invoke<SnoozeState>('quiet_snooze_state');
+
 // --- Audio commands ---
 
 export const getCustomAudioInfo = () => invoke<CustomAudioInfo>('audio_get_custom_info');

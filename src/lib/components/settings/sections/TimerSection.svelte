@@ -2,6 +2,7 @@
   import { settings } from '$lib/stores/settings';
   import { setSetting } from '$lib/ipc';
   import SettingsToggle from '$lib/components/settings/SettingsToggle.svelte';
+  import QuietHoursSection from '$lib/components/settings/sections/QuietHoursSection.svelte';
   import * as m from '$paraglide/messages.js';
 
   const MIN_SECS = 60; // 1:00
@@ -468,6 +469,12 @@
     onclick={() =>
       toggle('reminder_require_manual_work', $settings.reminder_require_manual_work)}
   />
+
+  <!-- 静默时段 -->
+  <div class="group-title">静默时段</div>
+  <div class="quiet-wrap">
+    <QuietHoursSection />
+  </div>
 </div>
 
 <style>
@@ -487,8 +494,11 @@
     border-bottom: 1px solid var(--color-separator);
   }
 
-  .slider-row.disabled {
-    opacity: 0.45;
+  .quiet-wrap {
+    padding: 12px 20px 16px;
+  }
+
+  .slider-row.disabled {    opacity: 0.45;
     pointer-events: none;
   }
 

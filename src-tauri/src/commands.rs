@@ -566,7 +566,6 @@ pub fn trigger_sync_after_write(db: DbState) {
 }
 
 /// 轮询一次：只在数据有变化时才真正同步。
-///
 /// 返回下一次轮询的间隔（分钟）；未启用同步时返回 `None`。
 pub async fn sync_poll_once(db: DbState) -> Result<Option<u32>, String> {
     let cfg = load_sync_config(&db)?;
@@ -580,6 +579,61 @@ pub async fn sync_poll_once(db: DbState) -> Result<Option<u32>, String> {
         Err(e) => log::warn!("[sync] 轮询失败: {e}"),
     }
     Ok(Some(interval))
+}
+
+// ---------------------------------------------------------------------------
+// CMD-09 — 静默时段 / 法定工作日
+// ---------------------------------------------------------------------------
+
+/// 查询今天是否法定工作日（带缓存）。
+#[tauri::command]
+pub async fn workday_today(db: State<'_, DbState>) -> Result<serde_json::Value, String> {
+    let date = crate::workday::today_string();
+    let info = crate::workday::is_workday(&db, &date).await;
+    Ok(serde_json::json!({
+        "date": date,
+        "is_workday": info.is_workday,
+        "from_cache": info.from_cache,
+    }))
+}
+
+/// 设置临时跳过提醒的截止时间。
+///
+/// `minutes` 为 0 表示取消跳过；上限 24 小时（1440 分钟）。
+#[tauri::command]
+pub fn quiet_snooze(db: State<'_, DbState>, minutes: u32) -> Result<i64, String> {
+    let minutes = minutes.min(1440);
+    let until = if minutes == 0 {
+        0
+    } else {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+            + minutes as i64 * 60
+    };
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    settings::save_setting(&conn, "quiet_snooze_until", &until.to_string())
+        .map_err(|e| e.to_string())?;
+    Ok(until)
+}
+
+/// 读取当前跳过状态。
+#[tauri::command]
+pub fn quiet_snooze_state(db: State<'_, DbState>) -> Result<serde_json::Value, String> {
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    let until: i64 = settings::get_setting(&conn, "quiet_snooze_until")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    Ok(serde_json::json!({
+        "until": until,
+        "active": until > now,
+        "remaining_secs": (until - now).max(0),
+    }))
 }
 
 // ---------------------------------------------------------------------------

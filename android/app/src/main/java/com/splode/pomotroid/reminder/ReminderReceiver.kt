@@ -33,8 +33,8 @@ class ReminderReceiver : BroadcastReceiver() {
             return
         }
 
-        // 静默时段内不弹窗，但仍继续排下一次，等静默结束后恢复
-        if (settings.isInQuietHours()) {
+        // 静默时段 / 临时跳过：不弹窗，但仍继续排下一次
+        if (ReminderScheduler.isQuietNow(context, settings)) {
             ReminderScheduler.scheduleNext(
                 context,
                 settings,

@@ -444,9 +444,9 @@
     {/if}
 
     <p class="sync-note">
-      数据以 JSON 上传到 Bucket 根目录的 <code>pomotroid-sync.json</code>。同步采用「并集合并」，
-      多台设备各自记录都会保留，重复同步不会产生重复数据。每完成一个番茄会自动同步，
-      并按上面的间隔轮询拉取其他设备的数据。
+      增量同步：每台设备只上传自己新增的记录到 <code>pomotroid/devices/</code>，拉取前先读
+      <code>pomotroid/manifest.json</code> 设备清单，只有其他设备有更新时才下载。多设备数据自动并集合并，
+      重复同步不会产生重复数据。每完成一个番茄会自动同步，并按上面的间隔轮询检查（无变化时零传输）。
     </p>
   </div>
 

@@ -25,6 +25,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,7 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.splode.pomotroid.settings.Settings
-import com.splode.pomotroid.sync.GitHubSync
+import com.splode.pomotroid.sync.OssSync
 import com.splode.pomotroid.ui.theme.themeColors
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -190,6 +191,12 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(20.dp))
 
+        // ---------------- 静默时段（多段 + 法定工作日） ----------------
+        SectionTitle("静默时段")
+        QuietWindowsEditor(settings = settings, onString = onString)
+
+        Spacer(Modifier.height(20.dp))
+
         // ---------------- 悬浮球 ----------------
         SectionTitle("悬浮球")
         Group {
@@ -219,33 +226,33 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(20.dp))
 
-        // ---------------- GitHub 云同步 ----------------
-        SectionTitle("GitHub 云同步")
+        // ---------------- 阿里云 OSS 云同步 ----------------
+        SectionTitle("阿里云 OSS 云同步")
         Group {
             ToggleRow(
                 label = "启用云同步",
-                description = "把番茄记录提交到自己的 GitHub 仓库，多设备共享",
+                description = "把番茄记录同步到自己的阿里云 OSS，多设备自动合并",
                 checked = settings.syncEnabled,
                 onChange = { onBool("sync_enabled", it) },
             )
             if (settings.syncEnabled) {
                 TextFieldRow(
-                    label = "仓库",
-                    value = settings.syncRepo,
-                    placeholder = "owner/repo",
-                    onChange = { onString("sync_repo", it) },
+                    label = "AccessKey ID",
+                    value = settings.syncAccessKeyId,
+                    placeholder = "LTAI...",
+                    onChange = { onString("sync_access_key_id", it) },
                 )
                 TextFieldRow(
-                    label = "分支",
-                    value = settings.syncBranch,
-                    placeholder = "main",
-                    onChange = { onString("sync_branch", it) },
+                    label = "AccessKey Secret",
+                    value = settings.syncAccessKeySecret,
+                    placeholder = "请输入 Secret",
+                    onChange = { onString("sync_access_key_secret", it) },
                 )
                 TextFieldRow(
-                    label = "Token",
-                    value = settings.syncToken,
-                    placeholder = "ghp_...",
-                    onChange = { onString("sync_token", it) },
+                    label = "Bucket",
+                    value = settings.syncBucket,
+                    placeholder = "my-pomotroid",
+                    onChange = { onString("sync_bucket", it) },
                 )
                 SliderRow(
                     label = "自动同步间隔",
@@ -365,9 +372,251 @@ private fun SliderRow(
     }
 }
 
+/**
+ * 静默时段编辑器：多段配置 + 法定工作日区分 + 临时跳过。
+ */
 @Composable
-private fun TextFieldRow(
-    label: String,
+private fun QuietWindowsEditor(
+    settings: Settings,
+    onString: (String, String) -> Unit,
+) {
+    val c = themeColors
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var workday by remember { mutableStateOf<Boolean?>(null) }
+    var snoozeRemaining by remember { mutableStateOf(0L) }
+
+    LaunchedEffect(Unit) {
+        val info = com.splode.pomotroid.workday.Workday.isWorkday(
+            context,
+            com.splode.pomotroid.workday.Workday.todayString(),
+        )
+        workday = info.isWorkday
+    }
+
+    LaunchedEffect(settings.quietSnoozeUntil) {
+        while (true) {
+            val now = System.currentTimeMillis() / 1000
+            snoozeRemaining = (settings.quietSnoozeUntil - now).coerceAtLeast(0)
+            if (snoozeRemaining <= 0) break
+            kotlinx.coroutines.delay(30_000)
+        }
+    }
+
+    fun persist(list: List<com.splode.pomotroid.settings.QuietWindow>) {
+        val json = kotlinx.serialization.json.Json { encodeDefaults = true }
+        val raw = json.encodeToString(
+            kotlinx.serialization.builtins.ListSerializer(
+                com.splode.pomotroid.settings.QuietWindow.serializer()
+            ),
+            list,
+        )
+        onString("quiet_windows", raw)
+    }
+
+    Group {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("静默时段", fontSize = 14.sp, color = c.foreground)
+                workday?.let {
+                    Text(
+                        text = if (it) "今天是法定工作日" else "今天是法定休息日",
+                        fontSize = 10.sp,
+                        color = if (it) c.focusRound else c.shortRound,
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "静默时段内不弹强提醒。可配置多段，并区分法定工作日与休息日（已对齐中国调休）。",
+                fontSize = 10.sp,
+                color = c.foreground.copy(alpha = 0.45f),
+            )
+            Spacer(Modifier.height(12.dp))
+
+            settings.quietWindows.forEachIndexed { i, w ->
+                QuietWindowRow(
+                    window = w,
+                    onChange = { updated ->
+                        persist(settings.quietWindows.toMutableList().also { it[i] = updated })
+                    },
+                    onDelete = {
+                        persist(settings.quietWindows.filterIndexed { idx, _ -> idx != i })
+                    },
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(c.foreground.copy(alpha = 0.06f))
+                    .clickable {
+                        persist(
+                            settings.quietWindows + com.splode.pomotroid.settings.QuietWindow()
+                        )
+                    }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                Text("+ 添加静默时段", fontSize = 12.sp, color = c.foreground.copy(alpha = 0.7f))
+            }
+
+            Spacer(Modifier.height(16.dp))
+            Text("临时跳过提醒", fontSize = 13.sp, color = c.foreground)
+            Spacer(Modifier.height(6.dp))
+
+            if (snoozeRemaining > 0) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "已跳过，剩余 ${snoozeRemaining / 3600} 小时 ${(snoozeRemaining % 3600) / 60} 分钟",
+                        fontSize = 11.sp,
+                        color = c.focusRound,
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(c.foreground.copy(alpha = 0.1f))
+                            .clickable {
+                                scope.launch {
+                                    val app = context.applicationContext as com.splode.pomotroid.PomotroidApp
+                                    app.settingsStore.setLong("quiet_snooze_until", 0L)
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text("取消", fontSize = 11.sp, color = c.foreground)
+                    }
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(1, 3, 5, 12, 24).forEach { h ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(c.foreground.copy(alpha = 0.08f))
+                                .clickable {
+                                    scope.launch {
+                                        val app = context.applicationContext as com.splode.pomotroid.PomotroidApp
+                                        val until = System.currentTimeMillis() / 1000 + h * 3600L
+                                        app.settingsStore.setLong("quiet_snooze_until", until)
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text("${h}h", fontSize = 12.sp, color = c.foreground)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "最长 24 小时，到期自动恢复提醒。",
+                    fontSize = 10.sp,
+                    color = c.foreground.copy(alpha = 0.4f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuietWindowRow(
+    window: com.splode.pomotroid.settings.QuietWindow,
+    onChange: (com.splode.pomotroid.settings.QuietWindow) -> Unit,
+    onDelete: () -> Unit,
+) {
+    val c = themeColors
+    val context = LocalContext.current
+
+    fun pick(currentMin: Int, onPick: (Int) -> Unit) {
+        android.app.TimePickerDialog(
+            context,
+            { _, h, m -> onPick(h * 60 + m) },
+            currentMin / 60,
+            currentMin % 60,
+            true,
+        ).show()
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(c.foreground.copy(alpha = 0.06f))
+                .clickable { pick(window.startMin) { onChange(window.copy(startMin = it)) } }
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+        ) {
+            Text(
+                text = "%02d:%02d".format(window.startMin / 60, window.startMin % 60),
+                fontSize = 12.sp,
+                color = c.foreground,
+            )
+        }
+        Text("→", fontSize = 11.sp, color = c.foreground.copy(alpha = 0.4f))
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(c.foreground.copy(alpha = 0.06f))
+                .clickable { pick(window.endMin) { onChange(window.copy(endMin = it)) } }
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+        ) {
+            Text(
+                text = "%02d:%02d".format(window.endMin / 60, window.endMin % 60),
+                fontSize = 12.sp,
+                color = c.foreground,
+            )
+        }
+        Spacer(Modifier.weight(1f))
+        // 生效日循环切换
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(c.focusRound.copy(alpha = 0.12f))
+                .clickable {
+                    val next = when (window.scope) {
+                        com.splode.pomotroid.settings.QuietDayScope.EVERY_DAY ->
+                            com.splode.pomotroid.settings.QuietDayScope.WORKDAY
+                        com.splode.pomotroid.settings.QuietDayScope.WORKDAY ->
+                            com.splode.pomotroid.settings.QuietDayScope.REST_DAY
+                        com.splode.pomotroid.settings.QuietDayScope.REST_DAY ->
+                            com.splode.pomotroid.settings.QuietDayScope.EVERY_DAY
+                    }
+                    onChange(window.copy(scope = next))
+                }
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+        ) {
+            Text(
+                text = when (window.scope) {
+                    com.splode.pomotroid.settings.QuietDayScope.EVERY_DAY -> "每天"
+                    com.splode.pomotroid.settings.QuietDayScope.WORKDAY -> "工作日"
+                    com.splode.pomotroid.settings.QuietDayScope.REST_DAY -> "休息日"
+                },
+                fontSize = 10.sp,
+                color = c.focusRound,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(c.foreground.copy(alpha = 0.08f))
+                .clickable(onClick = onDelete)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+        ) {
+            Text("×", fontSize = 12.sp, color = c.foreground.copy(alpha = 0.6f))
+        }
+    }
+}
+
+@Composable
+private fun TextFieldRow(    label: String,
     value: String,
     placeholder: String,
     onChange: (String) -> Unit,
@@ -407,13 +656,16 @@ private fun SyncActions(settings: Settings) {
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
 
-    val cfg = GitHubSync.Config(
-        token = settings.syncToken,
-        repo = settings.syncRepo,
-        branch = settings.syncBranch.ifBlank { "main" },
+    val cfg = OssSync.Config(
+        accessKeyId = settings.syncAccessKeyId,
+        accessKeySecret = settings.syncAccessKeySecret,
+        bucket = settings.syncBucket,
+        endpoint = settings.syncEndpoint,
+        enabled = settings.syncEnabled,
+        intervalMins = settings.syncIntervalMins,
     )
 
-    fun run(block: suspend () -> GitHubSync.Result) {
+    fun run(block: suspend () -> OssSync.Result) {
         if (busy) return
         busy = true
         status = "同步中…"
@@ -430,13 +682,13 @@ private fun SyncActions(settings: Settings) {
     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SyncButton("立即同步", primary = true, enabled = !busy) {
-                run { GitHubSync.syncNow(context, cfg) }
+                run { OssSync.syncNow(context, cfg) }
             }
             SyncButton("仅拉取", enabled = !busy) {
-                run { GitHubSync.pullOnly(context, cfg) }
+                run { OssSync.pullOnly(context, cfg) }
             }
             SyncButton("仅推送", enabled = !busy) {
-                run { GitHubSync.pushOnly(context, cfg) }
+                run { OssSync.pushOnly(context, cfg) }
             }
         }
         status?.let {
@@ -445,8 +697,8 @@ private fun SyncActions(settings: Settings) {
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            "数据以 JSON 提交到仓库根目录的 pomotroid-sync.json。同步采用「并集合并」，" +
-                "多设备各自记录都会保留，重复同步不会产生重复数据。Token 需要 repo 权限。",
+            "增量同步：每台设备只上传自己新增的记录，拉取前先读设备清单，" +
+                "只有其他设备有更新时才下载。多设备数据自动并集合并，重复同步不会产生重复数据。",
             fontSize = 10.sp,
             color = c.foreground.copy(alpha = 0.4f),
         )

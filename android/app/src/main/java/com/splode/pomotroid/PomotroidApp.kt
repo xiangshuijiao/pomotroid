@@ -7,6 +7,7 @@ import android.os.Build
 import com.splode.pomotroid.data.Db
 import com.splode.pomotroid.settings.Settings
 import com.splode.pomotroid.settings.SettingsStore
+import com.splode.pomotroid.sync.OssSync
 import com.splode.pomotroid.timer.TimerEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -48,6 +49,38 @@ class PomotroidApp : Application() {
             }
         }
         timerEngine.initIdle()
+        startSyncLoop()
+    }
+
+    /**
+     * 云同步轮询：启动后同步一次，之后按配置间隔检查。
+     *
+     * `syncIfChanged` 会先 HEAD manifest 比对 ETag、再比对本地指纹，
+     * 两边都没变化时零传输，因此轮询本身几乎不产生流量。
+     */
+    private fun startSyncLoop() {
+        appScope.launch {
+            kotlinx.coroutines.delay(5_000)
+            while (true) {
+                val s = _settings.value
+                if (s.syncEnabled) {
+                    runCatching {
+                        OssSync.syncIfChanged(
+                            this@PomotroidApp,
+                            OssSync.Config(
+                                accessKeyId = s.syncAccessKeyId,
+                                accessKeySecret = s.syncAccessKeySecret,
+                                bucket = s.syncBucket,
+                                endpoint = s.syncEndpoint,
+                                enabled = s.syncEnabled,
+                                intervalMins = s.syncIntervalMins,
+                            ),
+                        )
+                    }
+                }
+                kotlinx.coroutines.delay((s.syncIntervalMins.coerceAtLeast(1)) * 60_000L)
+            }
+        }
     }
 
     companion object {

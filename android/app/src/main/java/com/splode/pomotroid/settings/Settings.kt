@@ -4,12 +4,66 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 
 private val Context.dataStore by preferencesDataStore(name = "settings")
+
+/** 静默时段生效日。 */
+@Serializable
+enum class QuietDayScope {
+    @kotlinx.serialization.SerialName("every_day")
+    EVERY_DAY,
+
+    @kotlinx.serialization.SerialName("workday")
+    WORKDAY,
+
+    @kotlinx.serialization.SerialName("rest_day")
+    REST_DAY,
+}
+
+/**
+ * 一段静默时段。时间用「当天第几分钟」（0–1439），支持跨午夜。
+ */
+@Serializable
+data class QuietWindow(
+    @kotlinx.serialization.SerialName("start_min") val startMin: Int = 22 * 60,
+    @kotlinx.serialization.SerialName("end_min") val endMin: Int = 7 * 60,
+    @kotlinx.serialization.SerialName("scope") val scope: QuietDayScope = QuietDayScope.EVERY_DAY,
+    @kotlinx.serialization.SerialName("enabled") val enabled: Boolean = true,
+) {
+    /** 判断某个时刻是否落在本段内。 */
+    fun contains(minuteOfDay: Int, isWorkday: Boolean): Boolean {
+        if (!enabled) return false
+        val scopeOk = when (scope) {
+            QuietDayScope.EVERY_DAY -> true
+            QuietDayScope.WORKDAY -> isWorkday
+            QuietDayScope.REST_DAY -> !isWorkday
+        }
+        if (!scopeOk) return false
+        val s = startMin.coerceIn(0, 1439)
+        val e = endMin.coerceIn(0, 1439)
+        if (s == e) return true
+        return if (s < e) minuteOfDay in s until e else minuteOfDay >= s || minuteOfDay < e
+    }
+}
+
+private val quietJson = Json { ignoreUnknownKeys = true }
+
+private fun parseQuietWindows(raw: String?): List<QuietWindow> {
+    if (raw.isNullOrBlank()) return emptyList()
+    return runCatching {
+        quietJson.decodeFromString(
+            kotlinx.serialization.builtins.ListSerializer(QuietWindow.serializer()),
+            raw,
+        )
+    }.getOrDefault(emptyList())
+}
 
 /**
  * 应用设置。键名与桌面版 `settings` 表保持一致，方便对照维护。
@@ -33,6 +87,10 @@ data class Settings(
     val reminderAutoDismiss: Boolean = false,
     val reminderAutoDismissSecs: Int = 15,
     val reminderVibrate: Boolean = true,
+    /** 静默时段（多段，每段可独立指定生效日）。 */
+    val quietWindows: List<QuietWindow> = emptyList(),
+    /** 临时跳过提醒的截止时间（Unix 秒）。0 表示未启用。 */
+    val quietSnoozeUntil: Long = 0,
     /** 静默时段：该时间段内不弹强提醒（避免睡觉时被打扰）。 */
     val quietHoursEnabled: Boolean = false,
     /** 静默开始小时（0-23）。 */
@@ -52,12 +110,13 @@ data class Settings(
     val notifications: Boolean = true,
     val tickSounds: Boolean = false,
     val language: String = "auto",
-    // GitHub 云同步
-    val syncToken: String = "",
-    val syncRepo: String = "",
-    val syncBranch: String = "main",
+    // 阿里云 OSS 云同步（最小化配置：只需 AccessKey 与 Bucket）
+    val syncAccessKeyId: String = "",
+    val syncAccessKeySecret: String = "",
+    val syncBucket: String = "",
+    val syncEndpoint: String = "",
     val syncEnabled: Boolean = false,
-    val syncIntervalMins: Int = 30,
+    val syncIntervalMins: Int = 10,
 ) {
     /**
      * 当前是否处于静默时段。
@@ -72,6 +131,13 @@ data class Settings(
         else if (s < e) nowHour in s until e
         else nowHour >= s || nowHour < e
     }
+
+    /** 多段静默时段判定（含法定工作日区分）。 */
+    fun isQuietNow(minuteOfDay: Int, isWorkday: Boolean): Boolean =
+        quietWindows.any { it.contains(minuteOfDay, isWorkday) }
+
+    /** 临时跳过是否仍然有效。 */
+    fun isSnoozed(nowUnix: Long): Boolean = quietSnoozeUntil > nowUnix
 }
 
 class SettingsStore(private val context: Context) {
@@ -93,6 +159,8 @@ class SettingsStore(private val context: Context) {
             reminderAutoDismiss = p[K.reminderAutoDismiss] ?: false,
             reminderAutoDismissSecs = p[K.reminderAutoDismissSecs] ?: 15,
             reminderVibrate = p[K.reminderVibrate] ?: true,
+            quietWindows = parseQuietWindows(p[K.quietWindows]),
+            quietSnoozeUntil = (p[K.quietSnoozeUntil] ?: 0L),
             quietHoursEnabled = p[K.quietHoursEnabled] ?: false,
             quietStartHour = p[K.quietStartHour] ?: 23,
             quietEndHour = p[K.quietEndHour] ?: 7,
@@ -106,11 +174,12 @@ class SettingsStore(private val context: Context) {
             notifications = p[K.notifications] ?: true,
             tickSounds = p[K.tickSounds] ?: false,
             language = p[K.language] ?: "auto",
-            syncToken = p[K.syncToken] ?: "",
-            syncRepo = p[K.syncRepo] ?: "",
-            syncBranch = p[K.syncBranch] ?: "main",
+            syncAccessKeyId = p[K.syncAccessKeyId] ?: "",
+            syncAccessKeySecret = p[K.syncAccessKeySecret] ?: "",
+            syncBucket = p[K.syncBucket] ?: "",
+            syncEndpoint = p[K.syncEndpoint] ?: "",
             syncEnabled = p[K.syncEnabled] ?: false,
-            syncIntervalMins = p[K.syncIntervalMins] ?: 30,
+            syncIntervalMins = p[K.syncIntervalMins] ?: 10,
         )
     }
 
@@ -124,6 +193,10 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setString(key: String, value: String) {
         context.dataStore.edit { it[stringKey(key)] = value }
+    }
+
+    suspend fun setLong(key: String, value: Long) {
+        context.dataStore.edit { it[longPreferencesKey(key)] = value }
     }
 
     private object K {
@@ -142,6 +215,8 @@ class SettingsStore(private val context: Context) {
         val reminderAutoDismiss = booleanPreferencesKey("reminder_auto_dismiss")
         val reminderAutoDismissSecs = intPreferencesKey("reminder_auto_dismiss_secs")
         val reminderVibrate = booleanPreferencesKey("reminder_vibrate")
+        val quietWindows = stringPreferencesKey("quiet_windows")
+        val quietSnoozeUntil = longPreferencesKey("quiet_snooze_until")
         val quietHoursEnabled = booleanPreferencesKey("quiet_hours_enabled")
         val quietStartHour = intPreferencesKey("quiet_start_hour")
         val quietEndHour = intPreferencesKey("quiet_end_hour")
@@ -155,9 +230,10 @@ class SettingsStore(private val context: Context) {
         val notifications = booleanPreferencesKey("notifications")
         val tickSounds = booleanPreferencesKey("tick_sounds")
         val language = stringPreferencesKey("language")
-        val syncToken = stringPreferencesKey("sync_token")
-        val syncRepo = stringPreferencesKey("sync_repo")
-        val syncBranch = stringPreferencesKey("sync_branch")
+        val syncAccessKeyId = stringPreferencesKey("sync_access_key_id")
+        val syncAccessKeySecret = stringPreferencesKey("sync_access_key_secret")
+        val syncBucket = stringPreferencesKey("sync_bucket")
+        val syncEndpoint = stringPreferencesKey("sync_endpoint")
         val syncEnabled = booleanPreferencesKey("sync_enabled")
         val syncIntervalMins = intPreferencesKey("sync_interval_mins")
     }

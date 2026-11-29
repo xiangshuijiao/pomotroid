@@ -56,8 +56,32 @@ object ReminderScheduler {
         if (!settings.reminderEnabled) return
         val now = System.currentTimeMillis()
         setActive(context, true, now, 1)
+
+        // 静默时段 / 临时跳过：不弹窗，但仍进入提醒窗口期，
+        // 这样静默结束后下一次定时会正常弹出。
+        if (isQuietNow(context, settings)) {
+            scheduleNext(context, settings, popupCount = 2, workEndedAt = now)
+            return
+        }
+
         fire(context, settings, strong = settings.reminderInitialStrong, popupCount = 1, workEndedAt = now)
         scheduleNext(context, settings, popupCount = 2, workEndedAt = now)
+    }
+
+    /** 当前是否应静默（静默时段内，或处于临时跳过窗口）。 */
+    fun isQuietNow(context: Context, settings: Settings): Boolean {
+        val now = System.currentTimeMillis() / 1000
+        if (settings.isSnoozed(now)) return true
+        if (settings.quietWindows.isEmpty()) return false
+
+        val isWorkday = com.splode.pomotroid.workday.Workday.cachedIsWorkday(
+            context,
+            com.splode.pomotroid.workday.Workday.todayString(),
+        )
+        return settings.isQuietNow(
+            com.splode.pomotroid.workday.Workday.minuteOfDay(),
+            isWorkday,
+        )
     }
 
     /** 排下一次提醒。 */

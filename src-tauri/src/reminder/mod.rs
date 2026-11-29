@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize};
 
+use crate::db::DbState;
 use crate::settings::{Settings, SettingsState};
 
 // ---------------------------------------------------------------------------
@@ -168,9 +169,58 @@ fn current_settings(app: &AppHandle) -> Option<Settings> {
         .map(|s| s.lock().unwrap().clone())
 }
 
+/// 当前是否应静默（静默时段内，或处于临时跳过窗口）。
+///
+/// 法定工作日查询是异步的，这里用同步方式读取缓存；
+/// 缓存未命中时按星期几兜底，避免阻塞提醒线程。
+fn is_quiet_now(app: &AppHandle, settings: &Settings) -> bool {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+
+    // 临时跳过优先
+    if settings.is_snoozed(now) {
+        return true;
+    }
+    if settings.quiet_windows.is_empty() {
+        return false;
+    }
+
+    let minute = crate::workday::minute_of_day();
+    let is_workday = app
+        .try_state::<DbState>()
+        .map(|db| crate::workday::cached_is_workday(&db, &crate::workday::today_string()))
+        .unwrap_or(true);
+
+    settings.is_quiet_now(minute, is_workday)
+}
+
 /// 工作段自然结束：立即弹一次，并开始定时再弹。
 pub fn on_work_completed(app: &AppHandle, settings: &Settings) {
     if !settings.reminder_enabled {
+        return;
+    }
+    // 静默时段 / 临时跳过：不弹窗，但仍进入提醒窗口期，
+    // 这样静默结束后下一次定时会正常弹出。
+    if is_quiet_now(app, settings) {
+        log::info!("[reminder] 处于静默时段或已临时跳过，本次不弹窗");
+        let Some(state) = app.try_state::<ReminderState>() else {
+            return;
+        };
+        let generation = {
+            let mut inner = state.inner.lock().unwrap();
+            inner.generation += 1;
+            let generation = inner.generation;
+            inner.active = Some(ActiveReminder {
+                work_ended_at: Instant::now(),
+                popup_count: 1,
+                saved_window: None,
+                visible: false,
+            });
+            generation
+        };
+        schedule_next_popup(app.clone(), generation);
         return;
     }
     let Some(state) = app.try_state::<ReminderState>() else {

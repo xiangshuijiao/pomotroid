@@ -8,6 +8,76 @@ use std::sync::{Arc, Mutex};
 /// 全局共享的设置句柄（Timer / Reminder / 命令层共用同一份内存副本）。
 pub type SettingsState = Arc<Mutex<Settings>>;
 
+/// 静默时段生效日。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuietDayScope {
+    /// 每天生效。
+    EveryDay,
+    /// 仅法定工作日生效（含调休上班的周末）。
+    Workday,
+    /// 仅法定休息日生效（含调休放假的周末）。
+    RestDay,
+}
+
+impl Default for QuietDayScope {
+    fn default() -> Self {
+        Self::EveryDay
+    }
+}
+
+/// 一段静默时段。
+///
+/// 时间用「当天第几分钟」（0–1439）表示，支持跨午夜（如 23:00 → 07:00）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuietWindow {
+    /// 开始时间（当天第几分钟，0–1439）。
+    pub start_min: u32,
+    /// 结束时间（当天第几分钟，0–1439）。
+    pub end_min: u32,
+    /// 生效日范围。
+    #[serde(default)]
+    pub scope: QuietDayScope,
+    /// 是否启用这一段。
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl QuietWindow {
+    /// 判断某个时刻是否落在本段内。
+    ///
+    /// `minute_of_day` 是当天第几分钟；`is_workday` 用于 `scope` 过滤。
+    pub fn contains(&self, minute_of_day: u32, is_workday: bool) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        let scope_ok = match self.scope {
+            QuietDayScope::EveryDay => true,
+            QuietDayScope::Workday => is_workday,
+            QuietDayScope::RestDay => !is_workday,
+        };
+        if !scope_ok {
+            return false;
+        }
+        let s = self.start_min.min(1439);
+        let e = self.end_min.min(1439);
+        if s == e {
+            // 起止相同视为整天静默
+            return true;
+        }
+        if s < e {
+            minute_of_day >= s && minute_of_day < e
+        } else {
+            // 跨午夜
+            minute_of_day >= s || minute_of_day < e
+        }
+    }
+}
+
 /// All user-configurable settings, fully typed.
 ///
 /// Time fields are in **seconds** (converted from stored minutes).
@@ -84,6 +154,10 @@ pub struct Settings {
     pub reminder_auto_dismiss_secs: u32,
     /// 下一个番茄必须手动开始（覆盖 auto_start_work）。
     pub reminder_require_manual_work: bool,
+    /// 静默时段（多段，每段可独立指定生效日）。
+    pub quiet_windows: Vec<QuietWindow>,
+    /// 临时跳过提醒的截止时间（Unix 秒）。0 表示未启用。
+    pub quiet_snooze_until: i64,
     // --- 悬浮球 ---
     /// 是否启用悬浮球。
     pub floating_ball_enabled: bool,
@@ -161,12 +235,30 @@ impl Default for Settings {
             reminder_auto_dismiss: false,
             reminder_auto_dismiss_secs: 15,
             reminder_require_manual_work: true,
+            quiet_windows: Vec::new(),
+            quiet_snooze_until: 0,
             floating_ball_enabled: false,
             floating_ball_opacity: 90,
             floating_ball_size: 120,
             floating_ball_always_on_top: true,
             floating_ball_show_mode: "background".to_string(),
         }
+    }
+}
+
+impl Settings {
+    /// 当前是否处于静默时段。
+    ///
+    /// `minute_of_day` 为当天第几分钟（0–1439），`is_workday` 由法定工作日查询决定。
+    pub fn is_quiet_now(&self, minute_of_day: u32, is_workday: bool) -> bool {
+        self.quiet_windows
+            .iter()
+            .any(|w| w.contains(minute_of_day, is_workday))
+    }
+
+    /// 临时跳过是否仍然有效。
+    pub fn is_snoozed(&self, now_unix: i64) -> bool {
+        self.quiet_snooze_until > now_unix
     }
 }
 
@@ -312,6 +404,11 @@ pub fn load(conn: &Connection) -> Result<Settings> {
             "reminder_require_manual_work",
             d.reminder_require_manual_work,
         ),
+        quiet_windows: parse_quiet_windows(&map),
+        quiet_snooze_until: map
+            .get("quiet_snooze_until")
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(d.quiet_snooze_until),
         floating_ball_enabled: parse_bool(&map, "floating_ball_enabled", d.floating_ball_enabled),
         floating_ball_opacity: parse_u32(&map, "floating_ball_opacity", d.floating_ball_opacity)
             .clamp(20, 100),
@@ -361,6 +458,13 @@ fn parse_u32(map: &HashMap<String, String>, key: &str, default: u32) -> u32 {
     map.get(key)
         .and_then(|v| v.parse().ok())
         .unwrap_or(default)
+}
+
+/// 解析静默时段列表。存成 JSON 字符串，解析失败时返回空列表。
+fn parse_quiet_windows(map: &HashMap<String, String>) -> Vec<QuietWindow> {
+    map.get("quiet_windows")
+        .and_then(|v| serde_json::from_str::<Vec<QuietWindow>>(v).ok())
+        .unwrap_or_default()
 }
 
 fn parse_opt_i32(map: &HashMap<String, String>, key: &str) -> Option<i32> {

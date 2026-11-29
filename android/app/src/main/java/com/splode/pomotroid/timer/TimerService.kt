@@ -13,6 +13,7 @@ import com.splode.pomotroid.MainActivity
 import com.splode.pomotroid.PomotroidApp
 import com.splode.pomotroid.R
 import com.splode.pomotroid.reminder.ReminderScheduler
+import com.splode.pomotroid.sync.OssSync
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -40,6 +41,24 @@ class TimerService : Service() {
             val settings = app.settings.value
             if (finished == RoundType.WORK) {
                 ReminderScheduler.onWorkCompleted(this, settings)
+            }
+            // 数据变更即触发云同步（增量，无变化时零传输）
+            if (settings.syncEnabled) {
+                scope.launch {
+                    runCatching {
+                        OssSync.syncIfChanged(
+                            this@TimerService,
+                            OssSync.Config(
+                                accessKeyId = settings.syncAccessKeyId,
+                                accessKeySecret = settings.syncAccessKeySecret,
+                                bucket = settings.syncBucket,
+                                endpoint = settings.syncEndpoint,
+                                enabled = settings.syncEnabled,
+                                intervalMins = settings.syncIntervalMins,
+                            ),
+                        )
+                    }
+                }
             }
         }
 

@@ -8,6 +8,7 @@ pub mod settings;
 pub mod shortcuts;
 pub mod sync;
 pub mod themes;
+pub mod workday;
 pub mod timer;
 pub mod tray;
 pub mod websocket;
@@ -35,6 +36,7 @@ use commands::{
     sessions_clear,
     stats_get_detailed, stats_get_heatmap,
     sync_get_config, sync_set_config, sync_now, sync_pull, sync_push,
+    quiet_snooze, quiet_snooze_state, workday_today,
     themes_list,
     timer_get_state, timer_reset, timer_restart_round, timer_skip, timer_toggle,
     window_set_visibility,
@@ -195,6 +197,23 @@ pub fn run() {
                 let app_clone = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     websocket::start(port, app_clone, &ws_state).await;
+                });
+            }
+
+            // --- 法定工作日预取：填充缓存，供提醒线程同步读取 ---
+            {
+                let app_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = app_handle.state::<crate::db::DbState>();
+                    let db = state.inner().clone();
+                    let today = crate::workday::today_string();
+                    let info = crate::workday::is_workday(&db, &today).await;
+                    log::info!(
+                        "[workday] {today} 法定工作日={} (缓存={})",
+                        info.is_workday,
+                        info.from_cache
+                    );
+                    crate::workday::prune_cache(&db);
                 });
             }
 
@@ -450,6 +469,10 @@ pub fn run() {
             sync_now,
             sync_pull,
             sync_push,
+            // 静默时段 / 法定工作日
+            workday_today,
+            quiet_snooze,
+            quiet_snooze_state,
             // Window
             window_set_visibility,
             // Shortcuts

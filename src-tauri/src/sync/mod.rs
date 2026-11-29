@@ -1,13 +1,27 @@
 //! 阿里云 OSS 云同步。
 //!
 //! 公司网络只放行少数域名，GitHub 只能下载不能上传，因此改用阿里云 OSS
-//! 作为同步后端：把本机 `sessions` 表导出成 JSON 上传到 Bucket，
-//! 拉取时把远端 JSON 与本机数据按 `(started_at, round_type)` 去重合并。
+//! 作为同步后端。
 //!
-//! 设计取舍：
-//! - 合并是幂等的：同一秒同一类型的记录只保留一条，重复同步不会产生重复数据；
-//! - 冲突策略是「并集」而不是「覆盖」，多设备各自记录都能保留；
-//! - 同步是数据驱动的：本地写入后触发，另有定时轮询拉取其他设备的数据。
+//! # 增量同步设计
+//!
+//! 早期实现是「单文件全量覆盖」：每次同步都上传整张 sessions 表，
+//! 数据越多流量越大，成本随使用时间线性增长。
+//!
+//! 现在改为**每设备独立文件 + 增量追加**：
+//!
+//! ```text
+//! pomotroid/
+//!   devices/
+//!     <device_id>.json     ← 每台设备只写自己的文件
+//!   manifest.json          ← 设备清单（含各设备最后写入时间）
+//! ```
+//!
+//! - 上传时只写自己那个文件，且只包含**上次同步之后新增**的记录；
+//! - 拉取时先读 manifest（几百字节），只有某设备的 `updated_at` 变了才去拉它的文件；
+//! - 合并仍是按 `(started_at, round_type)` 去重的并集，幂等。
+//!
+//! 这样单次同步的流量与「新增记录数」成正比，而不是与「历史总量」成正比。
 
 use std::collections::HashSet;
 
@@ -19,7 +33,10 @@ use sha1::Sha1;
 use crate::db::queries;
 use crate::db::DbState;
 
-const OBJECT_KEY: &str = "pomotroid-sync.json";
+/// 设备清单文件。
+const MANIFEST_KEY: &str = "pomotroid/manifest.json";
+/// 每设备数据文件的前缀。
+const DEVICE_PREFIX: &str = "pomotroid/devices/";
 
 type HmacSha1 = Hmac<Sha1>;
 
@@ -80,7 +97,12 @@ impl SyncConfig {
     }
 
     fn object_url(&self) -> String {
-        format!("https://{}.{}/{}", self.bucket.trim(), self.host(), OBJECT_KEY)
+        format!("https://{}.{}/{}", self.bucket.trim(), self.host(), MANIFEST_KEY)
+    }
+
+    /// 指定 key 的完整 URL。
+    fn url_for(&self, key: &str) -> String {
+        format!("https://{}.{}/{}", self.bucket.trim(), self.host(), key)
     }
 }
 
@@ -98,23 +120,56 @@ pub struct SyncSession {
     pub completed: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SyncPayload {
-    /// 载荷格式版本，便于将来演进
-    pub version: u32,
-    /// 生成时间（Unix 秒）
-    pub generated_at: i64,
-    /// 设备标识，仅用于排查问题
-    pub device: String,
-    pub sessions: Vec<SyncSession>,
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct SyncResult {
     pub pushed: usize,
     pub pulled: usize,
     pub merged: usize,
     pub message: String,
+}
+
+// ---------------------------------------------------------------------------
+// 增量同步：设备清单
+// ---------------------------------------------------------------------------
+
+/// 单台设备在云端的元信息。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceEntry {
+    /// 设备标识（主机名 + 短哈希，稳定且可读）
+    pub id: String,
+    /// 该设备最后一次写入的时间（Unix 秒）
+    pub updated_at: i64,
+    /// 该设备累计记录数，仅用于展示
+    pub count: usize,
+}
+
+/// 设备清单。体积很小（每设备约 100 字节），每次同步都要读它。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Manifest {
+    pub version: u32,
+    pub devices: Vec<DeviceEntry>,
+}
+
+impl Manifest {
+    fn find(&self, id: &str) -> Option<&DeviceEntry> {
+        self.devices.iter().find(|d| d.id == id)
+    }
+
+    fn upsert(&mut self, entry: DeviceEntry) {
+        match self.devices.iter_mut().find(|d| d.id == entry.id) {
+            Some(e) => *e = entry,
+            None => self.devices.push(entry),
+        }
+    }
+}
+
+/// 单台设备的数据文件。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DevicePayload {
+    pub version: u32,
+    pub device: String,
+    pub updated_at: i64,
+    pub sessions: Vec<SyncSession>,
 }
 
 // ---------------------------------------------------------------------------
@@ -181,14 +236,14 @@ fn client() -> reqwest::Client {
         .unwrap_or_default()
 }
 
-/// 读取远端对象。返回 (payload, etag)；对象不存在时返回 (None, None)。
-async fn fetch_remote(cfg: &SyncConfig) -> Result<(Option<SyncPayload>, Option<String>), String> {
+/// 读取远端对象。返回 (bytes, etag)；对象不存在时返回 (None, None)。
+async fn get_object(cfg: &SyncConfig, key: &str) -> Result<(Option<Vec<u8>>, Option<String>), String> {
     let date = now_rfc1123();
-    let resource = format!("/{}/{}", cfg.bucket.trim(), OBJECT_KEY);
+    let resource = format!("/{}/{}", cfg.bucket.trim(), key);
     let auth = sign(&cfg.access_key_secret, "GET", "", "", &date, &resource);
 
     let resp = client()
-        .get(cfg.object_url())
+        .get(cfg.url_for(key))
         .header("Date", &date)
         .header("Authorization", format!("OSS {}:{}", cfg.access_key_id, auth))
         .send()
@@ -210,20 +265,17 @@ async fn fetch_remote(cfg: &SyncConfig) -> Result<(Option<SyncPayload>, Option<S
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
     let raw = resp.bytes().await.map_err(|e| format!("读取失败: {e}"))?;
-    let payload = serde_json::from_slice::<SyncPayload>(&raw).ok();
-    Ok((payload, etag))
+    Ok((Some(raw.to_vec()), etag))
 }
 
-/// 只取远端 ETag（HEAD 请求），用于判断云端是否有变化。
-///
-/// OSS 按流量计费，HEAD 不产生下行流量，因此轮询时先用它做廉价探测。
-async fn fetch_remote_etag(cfg: &SyncConfig) -> Result<Option<String>, String> {
+/// 只取远端 ETag（HEAD 请求），不产生下行流量。
+async fn head_etag(cfg: &SyncConfig, key: &str) -> Result<Option<String>, String> {
     let date = now_rfc1123();
-    let resource = format!("/{}/{}", cfg.bucket.trim(), OBJECT_KEY);
+    let resource = format!("/{}/{}", cfg.bucket.trim(), key);
     let auth = sign(&cfg.access_key_secret, "HEAD", "", "", &date, &resource);
 
     let resp = client()
-        .head(cfg.object_url())
+        .head(cfg.url_for(key))
         .header("Date", &date)
         .header("Authorization", format!("OSS {}:{}", cfg.access_key_id, auth))
         .send()
@@ -244,10 +296,9 @@ async fn fetch_remote_etag(cfg: &SyncConfig) -> Result<Option<String>, String> {
 }
 
 /// 写入远端对象。
-async fn push_remote(cfg: &SyncConfig, payload: &SyncPayload) -> Result<(), String> {
-    let json = serde_json::to_vec_pretty(payload).map_err(|e| e.to_string())?;
+async fn put_object(cfg: &SyncConfig, key: &str, body: Vec<u8>) -> Result<(), String> {
     let date = now_rfc1123();
-    let resource = format!("/{}/{}", cfg.bucket.trim(), OBJECT_KEY);
+    let resource = format!("/{}/{}", cfg.bucket.trim(), key);
     let content_type = "application/json";
     let auth = sign(
         &cfg.access_key_secret,
@@ -259,11 +310,11 @@ async fn push_remote(cfg: &SyncConfig, payload: &SyncPayload) -> Result<(), Stri
     );
 
     let resp = client()
-        .put(cfg.object_url())
+        .put(cfg.url_for(key))
         .header("Date", &date)
         .header("Authorization", format!("OSS {}:{}", cfg.access_key_id, auth))
         .header("Content-Type", content_type)
-        .body(json)
+        .body(body)
         .send()
         .await
         .map_err(|e| format!("请求失败: {e}"))?;
@@ -276,31 +327,37 @@ async fn push_remote(cfg: &SyncConfig, payload: &SyncPayload) -> Result<(), Stri
     Ok(())
 }
 
+/// 读取设备清单；不存在时返回空清单。
+async fn fetch_manifest(cfg: &SyncConfig) -> Result<Manifest, String> {
+    let (raw, _) = get_object(cfg, MANIFEST_KEY).await?;
+    Ok(raw
+        .and_then(|b| serde_json::from_slice::<Manifest>(&b).ok())
+        .unwrap_or_default())
+}
+
+async fn push_manifest(cfg: &SyncConfig, manifest: &Manifest) -> Result<(), String> {
+    let body = serde_json::to_vec_pretty(manifest).map_err(|e| e.to_string())?;
+    put_object(cfg, MANIFEST_KEY, body).await
+}
+
+fn device_key(id: &str) -> String {
+    format!("{DEVICE_PREFIX}{id}.json")
+}
+
+/// 读取某台设备的数据文件。
+async fn fetch_device(cfg: &SyncConfig, id: &str) -> Result<Option<DevicePayload>, String> {
+    let (raw, _) = get_object(cfg, &device_key(id)).await?;
+    Ok(raw.and_then(|b| serde_json::from_slice::<DevicePayload>(&b).ok()))
+}
+
+async fn push_device(cfg: &SyncConfig, payload: &DevicePayload) -> Result<(), String> {
+    let body = serde_json::to_vec_pretty(payload).map_err(|e| e.to_string())?;
+    put_object(cfg, &device_key(&payload.device), body).await
+}
+
 // ---------------------------------------------------------------------------
 // 本地读写
 // ---------------------------------------------------------------------------
-
-fn read_local(db: &DbState) -> Result<Vec<SyncSession>, String> {
-    let conn = db.lock().map_err(|e| e.to_string())?;
-    let mut stmt = conn
-        .prepare(
-            "SELECT started_at, round_type, duration_secs, completed
-               FROM sessions
-              ORDER BY started_at",
-        )
-        .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok(SyncSession {
-                started_at: r.get(0)?,
-                round_type: r.get(1)?,
-                duration_secs: r.get(2)?,
-                completed: r.get::<_, i64>(3)? == 1,
-            })
-        })
-        .map_err(|e| e.to_string())?;
-    Ok(rows.flatten().collect())
-}
 
 /// 把远端记录并入本地，返回新增条数。
 fn merge_into_local(db: &DbState, remote: &[SyncSession]) -> Result<usize, String> {
@@ -340,110 +397,170 @@ fn merge_into_local(db: &DbState, remote: &[SyncSession]) -> Result<usize, Strin
     Ok(added)
 }
 
-fn build_payload(sessions: Vec<SyncSession>) -> SyncPayload {
-    SyncPayload {
-        version: 1,
-        generated_at: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0),
-        device: hostname(),
-        sessions,
-    }
-}
-
 // ---------------------------------------------------------------------------
 // 对外命令
 // ---------------------------------------------------------------------------
 
-/// 双向同步：先拉远端合并到本地，再把并集推回远端。
+/// 本机设备 ID：主机名 + 短哈希，稳定且可读。
+fn device_id() -> String {
+    let host = hostname();
+    let mut mac = HmacSha1::new_from_slice(b"pomotroid-device").expect("固定密钥");
+    mac.update(host.as_bytes());
+    let digest = mac.finalize().into_bytes();
+    let short = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&digest[..6]);
+    format!("{host}-{short}")
+}
+
+/// 双向增量同步。
+///
+/// 1. 读 manifest（几百字节），找出哪些设备的数据比本地记录的新；
+/// 2. 只拉取这些设备的文件并合并；
+/// 3. 只把**本地新增**的记录写进自己的设备文件。
 pub async fn sync_now(db: DbState, cfg: SyncConfig) -> Result<SyncResult, String> {
     if !cfg.is_configured() {
-        return Err("请先填写 AccessKey、Bucket 和 Endpoint".to_string());
+        return Err("请先填写 AccessKey 和 Bucket".to_string());
     }
 
-    let (remote_payload, _) = fetch_remote(&cfg).await?;
-    let remote_sessions = remote_payload
-        .as_ref()
-        .map(|p| p.sessions.clone())
-        .unwrap_or_default();
-    let pulled = remote_sessions.len();
+    let me = device_id();
+    let mut manifest = fetch_manifest(&cfg).await?;
 
-    let merged = merge_into_local(&db, &remote_sessions)?;
+    // --- 拉取：只拉「比上次见到的更新」的设备 ---
+    let mut pulled = 0usize;
+    let mut merged = 0usize;
+    let seen = read_seen_devices(&db)?;
 
-    let local = read_local(&db)?;
-    let pushed = local.len();
-    push_remote(&cfg, &build_payload(local)).await?;
+    for entry in manifest.devices.clone() {
+        if entry.id == me {
+            continue;
+        }
+        // 上次已经同步过这个版本就跳过，省一次下载
+        if seen.get(&entry.id) == Some(&entry.updated_at) {
+            continue;
+        }
+        if let Some(payload) = fetch_device(&cfg, &entry.id).await? {
+            pulled += payload.sessions.len();
+            merged += merge_into_local(&db, &payload.sessions)?;
+            remember_seen_device(&db, &entry.id, entry.updated_at)?;
+        }
+    }
+
+    // --- 推送：只上传本地新增的记录 ---
+    let last_pushed = read_last_pushed_ts(&db)?;
+    let new_sessions = read_local_since(&db, last_pushed)?;
+    let pushed = new_sessions.len();
+
+    if pushed > 0 || manifest.find(&me).is_none() {
+        let now = now_unix();
+        let total = count_local(&db)?;
+        let payload = DevicePayload {
+            version: 2,
+            device: me.clone(),
+            updated_at: now,
+            sessions: new_sessions,
+        };
+        push_device(&cfg, &payload).await?;
+
+        manifest.upsert(DeviceEntry {
+            id: me.clone(),
+            updated_at: now,
+            count: total,
+        });
+        push_manifest(&cfg, &manifest).await?;
+
+        write_setting(&db, "sync_last_pushed_ts", &now.to_string())?;
+    }
 
     Ok(SyncResult {
         pushed,
         pulled,
         merged,
-        message: format!("已同步：远端 {pulled} 条，本地新增 {merged} 条，共 {pushed} 条"),
+        message: format!("已同步：上传 {pushed} 条新增，拉取 {pulled} 条，本地新增 {merged} 条"),
     })
 }
 
-/// 只拉取远端并合并到本地（不推送）。
+/// 只拉取（不推送）。
 pub async fn pull_only(db: DbState, cfg: SyncConfig) -> Result<SyncResult, String> {
     if !cfg.is_configured() {
-        return Err("请先填写 AccessKey、Bucket 和 Endpoint".to_string());
+        return Err("请先填写 AccessKey 和 Bucket".to_string());
     }
-    let (remote_payload, _) = fetch_remote(&cfg).await?;
-    let remote_sessions = remote_payload
-        .as_ref()
-        .map(|p| p.sessions.clone())
-        .unwrap_or_default();
-    let pulled = remote_sessions.len();
-    let merged = merge_into_local(&db, &remote_sessions)?;
+    let me = device_id();
+    let manifest = fetch_manifest(&cfg).await?;
+    let seen = read_seen_devices(&db)?;
+
+    let mut pulled = 0usize;
+    let mut merged = 0usize;
+    for entry in manifest.devices {
+        if entry.id == me || seen.get(&entry.id) == Some(&entry.updated_at) {
+            continue;
+        }
+        if let Some(payload) = fetch_device(&cfg, &entry.id).await? {
+            pulled += payload.sessions.len();
+            merged += merge_into_local(&db, &payload.sessions)?;
+            remember_seen_device(&db, &entry.id, entry.updated_at)?;
+        }
+    }
+
     Ok(SyncResult {
         pushed: 0,
         pulled,
         merged,
-        message: format!("已拉取：远端 {pulled} 条，本地新增 {merged} 条"),
+        message: format!("已拉取：{pulled} 条，本地新增 {merged} 条"),
     })
 }
 
-/// 只推送本地数据到远端（覆盖远端）。
+/// 只推送本地新增（不拉取）。
 pub async fn push_only(db: DbState, cfg: SyncConfig) -> Result<SyncResult, String> {
     if !cfg.is_configured() {
-        return Err("请先填写 AccessKey、Bucket 和 Endpoint".to_string());
+        return Err("请先填写 AccessKey 和 Bucket".to_string());
     }
-    let local = read_local(&db)?;
-    let pushed = local.len();
-    push_remote(&cfg, &build_payload(local)).await?;
+    let me = device_id();
+    let mut manifest = fetch_manifest(&cfg).await?;
+
+    let last_pushed = read_last_pushed_ts(&db)?;
+    let new_sessions = read_local_since(&db, last_pushed)?;
+    let pushed = new_sessions.len();
+
+    if pushed > 0 || manifest.find(&me).is_none() {
+        let now = now_unix();
+        let total = count_local(&db)?;
+        push_device(
+            &cfg,
+            &DevicePayload {
+                version: 2,
+                device: me.clone(),
+                updated_at: now,
+                sessions: new_sessions,
+            },
+        )
+        .await?;
+        manifest.upsert(DeviceEntry {
+            id: me,
+            updated_at: now,
+            count: total,
+        });
+        push_manifest(&cfg, &manifest).await?;
+        write_setting(&db, "sync_last_pushed_ts", &now.to_string())?;
+    }
+
     Ok(SyncResult {
         pushed,
         pulled: 0,
         merged: 0,
-        message: format!("已推送 {pushed} 条到远端"),
+        message: format!("已推送 {pushed} 条新增"),
     })
 }
 
-/// 数据变更触发的同步：先合并远端（拿到其他设备的新数据），再推回并集。
+/// 轮询同步：只在数据有变化时才真正传输。
 ///
-/// 失败时只记日志不报错——它由后台自动触发，网络抖动不应该打扰用户。
-pub async fn sync_after_write(db: DbState, cfg: SyncConfig) {
-    if !cfg.is_configured() || !cfg.enabled {
-        return;
-    }
-    match sync_now(db, cfg).await {
-        Ok(r) => log::debug!("[sync] 写入后同步完成: {}", r.message),
-        Err(e) => log::warn!("[sync] 写入后同步失败: {e}"),
-    }
-}
-
-/// 轮询同步：只在「云端有变化」或「本地有变化」时才真正传输数据。
-///
-/// OSS 按流量计费，因此先用 HEAD 拿 ETag（不产生下行流量）判断云端是否变化；
-/// 本地则用记录条数 + 最新时间戳做指纹。两边都没变就直接返回，零流量。
+/// 先 HEAD manifest（零下行流量）比对 ETag，没变就直接返回。
 pub async fn sync_if_changed(db: DbState, cfg: SyncConfig) -> Result<Option<SyncResult>, String> {
     if !cfg.is_configured() || !cfg.enabled {
         return Ok(None);
     }
 
-    let remote_etag = fetch_remote_etag(&cfg).await?;
-    let local_fp = local_fingerprint(&db)?;
+    let remote_etag = head_etag(&cfg, MANIFEST_KEY).await?;
     let last_etag = read_last_etag(&db)?;
+    let local_fp = local_fingerprint(&db)?;
     let last_fp = read_last_fingerprint(&db)?;
 
     let remote_changed = remote_etag != last_etag;
@@ -454,32 +571,67 @@ pub async fn sync_if_changed(db: DbState, cfg: SyncConfig) -> Result<Option<Sync
         return Ok(None);
     }
 
-    // 只有云端变了、本地没变 → 只拉取，省一次上传
-    if remote_changed && !local_changed {
-        let (remote_payload, etag) = fetch_remote(&cfg).await?;
-        let remote_sessions = remote_payload
-            .as_ref()
-            .map(|p| p.sessions.clone())
-            .unwrap_or_default();
-        let pulled = remote_sessions.len();
-        let merged = merge_into_local(&db, &remote_sessions)?;
-        save_sync_state(&db, etag.as_deref(), &local_fingerprint(&db)?)?;
-        return Ok(Some(SyncResult {
-            pushed: 0,
-            pulled,
-            merged,
-            message: format!("已拉取：远端 {pulled} 条，本地新增 {merged} 条"),
-        }));
-    }
-
-    // 本地变了（或两边都变）→ 完整双向同步
     let result = sync_now(db.clone(), cfg.clone()).await?;
-    let etag = fetch_remote_etag(&cfg).await?;
+    let etag = head_etag(&cfg, MANIFEST_KEY).await?;
     save_sync_state(&db, etag.as_deref(), &local_fingerprint(&db)?)?;
     Ok(Some(result))
 }
 
-/// 本地数据指纹：记录条数 + 最新 started_at，足以判断是否有新增。
+/// 数据变更触发的同步（失败静默）。
+pub async fn sync_after_write(db: DbState, cfg: SyncConfig) {
+    if !cfg.is_configured() || !cfg.enabled {
+        return;
+    }
+    match sync_now(db, cfg).await {
+        Ok(r) => log::debug!("[sync] 写入后同步完成: {}", r.message),
+        Err(e) => log::warn!("[sync] 写入后同步失败: {e}"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 本地辅助
+// ---------------------------------------------------------------------------
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// 读取 `started_at > since` 的本地记录（增量上传用）。
+fn read_local_since(db: &DbState, since: i64) -> Result<Vec<SyncSession>, String> {
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT started_at, round_type, duration_secs, completed
+               FROM sessions
+              WHERE started_at > ?1
+              ORDER BY started_at",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([since], |r| {
+            Ok(SyncSession {
+                started_at: r.get(0)?,
+                round_type: r.get(1)?,
+                duration_secs: r.get(2)?,
+                completed: r.get::<_, i64>(3)? == 1,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(rows.flatten().collect())
+}
+
+fn count_local(db: &DbState) -> Result<usize, String> {
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    let n: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    Ok(n as usize)
+}
+
+/// 本地数据指纹：记录条数 + 最新 started_at。
 fn local_fingerprint(db: &DbState) -> Result<String, String> {
     let conn = db.lock().map_err(|e| e.to_string())?;
     let (count, max_ts): (i64, i64) = conn
@@ -517,6 +669,25 @@ fn read_last_etag(db: &DbState) -> Result<Option<String>, String> {
 
 fn read_last_fingerprint(db: &DbState) -> Result<String, String> {
     read_setting(db, "sync_last_fingerprint")
+}
+
+fn read_last_pushed_ts(db: &DbState) -> Result<i64, String> {
+    Ok(read_setting(db, "sync_last_pushed_ts")?
+        .parse()
+        .unwrap_or(0))
+}
+
+/// 已同步过的设备版本：`id -> updated_at`，存成一行 JSON。
+fn read_seen_devices(db: &DbState) -> Result<std::collections::HashMap<String, i64>, String> {
+    let raw = read_setting(db, "sync_seen_devices")?;
+    Ok(serde_json::from_str(&raw).unwrap_or_default())
+}
+
+fn remember_seen_device(db: &DbState, id: &str, updated_at: i64) -> Result<(), String> {
+    let mut seen = read_seen_devices(db)?;
+    seen.insert(id.to_string(), updated_at);
+    let raw = serde_json::to_string(&seen).map_err(|e| e.to_string())?;
+    write_setting(db, "sync_seen_devices", &raw)
 }
 
 fn save_sync_state(db: &DbState, etag: Option<&str>, fingerprint: &str) -> Result<(), String> {
@@ -560,7 +731,7 @@ mod tests {
         assert_eq!(c.host(), "oss-cn-hangzhou.aliyuncs.com");
         assert_eq!(
             c.object_url(),
-            "https://mybucket.oss-cn-hangzhou.aliyuncs.com/pomotroid-sync.json"
+            "https://mybucket.oss-cn-hangzhou.aliyuncs.com/pomotroid/manifest.json"
         );
     }
 
@@ -574,7 +745,7 @@ mod tests {
         assert_eq!(c.host(), "oss-cn-hangzhou.aliyuncs.com");
         assert_eq!(
             c.object_url(),
-            "https://mybucket.oss-cn-hangzhou.aliyuncs.com/pomotroid-sync.json"
+            "https://mybucket.oss-cn-hangzhou.aliyuncs.com/pomotroid/manifest.json"
         );
     }
 
@@ -622,11 +793,11 @@ mod tests {
     }
 
     #[test]
-    fn payload_roundtrips() {
-        let p = SyncPayload {
-            version: 1,
-            generated_at: 123,
-            device: "pc".into(),
+    fn device_payload_roundtrips() {
+        let p = DevicePayload {
+            version: 2,
+            device: "pc-abc".into(),
+            updated_at: 123,
             sessions: vec![SyncSession {
                 started_at: 100,
                 round_type: "work".into(),
@@ -635,8 +806,40 @@ mod tests {
             }],
         };
         let s = serde_json::to_string(&p).unwrap();
-        let back: SyncPayload = serde_json::from_str(&s).unwrap();
+        let back: DevicePayload = serde_json::from_str(&s).unwrap();
         assert_eq!(back.sessions.len(), 1);
         assert_eq!(back.sessions[0].started_at, 100);
+        assert_eq!(back.device, "pc-abc");
+    }
+
+    #[test]
+    fn manifest_upsert_replaces_existing() {
+        let mut m = Manifest::default();
+        m.upsert(DeviceEntry {
+            id: "a".into(),
+            updated_at: 1,
+            count: 5,
+        });
+        m.upsert(DeviceEntry {
+            id: "a".into(),
+            updated_at: 2,
+            count: 9,
+        });
+        assert_eq!(m.devices.len(), 1);
+        assert_eq!(m.find("a").unwrap().updated_at, 2);
+        assert_eq!(m.find("a").unwrap().count, 9);
+    }
+
+    #[test]
+    fn device_key_is_namespaced() {
+        assert_eq!(device_key("pc-abc"), "pomotroid/devices/pc-abc.json");
+    }
+
+    #[test]
+    fn device_id_is_stable_and_readable() {
+        let a = device_id();
+        let b = device_id();
+        assert_eq!(a, b, "同一台机器必须得到相同 ID");
+        assert!(a.contains('-'), "ID 应包含主机名与哈希分隔符");
     }
 }
