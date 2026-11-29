@@ -175,6 +175,11 @@
     let scale = 1;
     let moved = false;
 
+    // 判定「点击」还是「拖拽」的阈值（CSS 像素）。
+    // 4px 太小：手抖或触控板轻触就会误判成拖拽，导致点击丢失；
+    // 8px 是常见桌面应用的拖拽启动阈值，兼顾跟手与容错。
+    const DRAG_THRESHOLD = 8;
+
     async function onPointerDown(e: PointerEvent) {
       if (e.button !== 0) return;
       dragging = true;
@@ -212,7 +217,7 @@
       if (!dragging || !dragReady || !win) return;
       const dx = e.screenX - startX;
       const dy = e.screenY - startY;
-      if (!moved && Math.abs(dx) < 4 && Math.abs(dy) < 4) return;
+      if (!moved && Math.abs(dx) < DRAG_THRESHOLD && Math.abs(dy) < DRAG_THRESHOLD) return;
       moved = true;
       // screenX/Y 是 CSS 逻辑像素，窗口位置是物理像素，需按 DPI 缩放换算，
       // 否则在高分屏上拖动会明显滞后于鼠标。
@@ -222,6 +227,8 @@
     }
 
     function onPointerUp() {
+      const wasDragging = dragging;
+      const didMove = moved;
       dragging = false;
       dragReady = false;
       if (rafId) {
@@ -229,6 +236,9 @@
         rafId = 0;
         flushMove();
       }
+      // 没有移动过 = 一次点击。整个球体（含中心圈）任意位置左键点击都触发主操作，
+      // 这是最高频动作，不该要求用户瞄准某个小按钮。
+      if (wasDragging && !didMove) void handlePrimary();
     }
 
     const root = document.querySelector('.ball-root') as HTMLElement | null;
@@ -261,7 +271,6 @@
   style="--ball-opacity: {opacity}; --round-color: {roundColor}; --idle-dim: {idleDim}"
   role="group"
   aria-label={m.floating_ball_label()}
-  ondblclick={handleOpen}
   oncontextmenu={openMenu}
 >
   <div class="glow"></div>
@@ -280,16 +289,10 @@
 
   <div class="core">
     <span class="time">{display}</span>
-  </div>
-
-  <div class="actions">
-    <button
-      class="act act-primary"
-      onclick={handlePrimary}
-      title={snap.is_running ? m.floating_ball_pause() : m.floating_ball_start()}
-    >
+    <!-- 悬停提示：告诉用户「点这里会发生什么」，避免盲点 -->
+    <span class="hint" aria-hidden="true">
       {#if snap.is_running}
-        <svg viewBox="0 0 16 16" width="12" height="12"
+        <svg viewBox="0 0 16 16"
           ><rect x="3" y="2" width="4" height="12" rx="1" fill="currentColor" /><rect
             x="9"
             y="2"
@@ -300,43 +303,11 @@
           /></svg
         >
       {:else}
-        <svg viewBox="0 0 16 16" width="12" height="12"
+        <svg viewBox="0 0 16 16"
           ><polygon points="4,2 14,8 4,14" fill="currentColor" /></svg
         >
       {/if}
-    </button>
-    <button class="act" onclick={handleSkip} title={m.floating_ball_skip()}>
-      <svg viewBox="0 0 16 16" width="12" height="12"
-        ><polygon points="2,2 10,8 2,14" fill="currentColor" /><rect
-          x="11"
-          y="2"
-          width="3"
-          height="12"
-          rx="1"
-          fill="currentColor"
-        /></svg
-      >
-    </button>
-    <button class="act" onclick={handleOpen} title={m.floating_ball_open()}>
-      <svg viewBox="0 0 16 16" width="12" height="12"
-        ><path d="M2 4h12v9H2z" fill="none" stroke="currentColor" stroke-width="1.6" /><path
-          d="M2 4l6 5 6-5"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.6"
-        /></svg
-      >
-    </button>
-    <button class="act" onclick={handleSettings} title={m.floating_ball_settings()}>
-      <svg viewBox="0 0 16 16" width="12" height="12"
-        ><circle cx="8" cy="8" r="2.4" fill="none" stroke="currentColor" stroke-width="1.6" /><path
-          d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4"
-          stroke="currentColor"
-          stroke-width="1.4"
-          stroke-linecap="round"
-        /></svg
-      >
-    </button>
+    </span>
   </div>
 </div>
 
@@ -421,12 +392,21 @@
       inset 0 1px 0 color-mix(in oklch, var(--color-foreground) 12%, transparent),
       0 6px 18px rgba(0, 0, 0, 0.28);
     pointer-events: none;
-    transition: transform 0.2s ease;
+    transition:
+      transform 0.2s ease,
+      box-shadow 0.2s ease;
   }
 
-  /* 悬停时上移文字，让操作条接管下方空间 */
+  /* 悬停时轻微放大并加强光晕，暗示「这里可以点」 */
   .ball-root:hover .core {
-    transform: translateY(-13%);
+    transform: scale(1.03);
+    box-shadow:
+      inset 0 1px 0 color-mix(in oklch, var(--color-foreground) 16%, transparent),
+      0 8px 24px rgba(0, 0, 0, 0.34);
+  }
+
+  .ball-root:active .core {
+    transform: scale(0.97);
   }
 
   .time {
@@ -436,71 +416,40 @@
     letter-spacing: -0.02em;
     color: var(--color-foreground);
     font-variant-numeric: tabular-nums;
+    transition: transform 0.2s ease;
   }
 
-  .actions {
+  /* 悬停时时间上移，下方让出空间给操作提示图标 */
+  .ball-root:hover .time {
+    transform: translateY(-14%);
+  }
+
+  /* 操作提示：悬停时在时间下方淡入一个播放/暂停图标，
+     明确告诉用户「点一下会发生什么」，避免盲点误操作。 */
+  .hint {
     position: absolute;
-    left: 50%;
-    bottom: 5%;
-    transform: translate(-50%, 6px) scale(0.94);
+    bottom: 16%;
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: clamp(2px, 3cqw, 5px);
-    padding: clamp(3px, 3.4cqw, 6px) clamp(4px, 4.6cqw, 8px);
-    border-radius: 999px;
-    background: color-mix(in oklch, var(--color-background) 88%, transparent);
-    backdrop-filter: blur(10px);
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+    width: clamp(12px, 15cqw, 20px);
+    height: clamp(12px, 15cqw, 20px);
+    color: var(--round-color);
     opacity: 0;
+    transform: translateY(4px) scale(0.8);
     transition:
       opacity 0.18s ease,
       transform 0.18s ease;
-    pointer-events: none;
   }
 
-  .ball-root:hover .actions {
+  .hint svg {
+    width: 100%;
+    height: 100%;
+  }
+
+  .ball-root:hover .hint {
     opacity: 1;
-    transform: translate(-50%, 0) scale(1);
-    pointer-events: auto;
-  }
-
-  .act {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: clamp(15px, 16cqw, 25px);
-    height: clamp(15px, 16cqw, 25px);
-    border: none;
-    border-radius: 50%;
-    padding: 0;
-    background: color-mix(in oklch, var(--color-foreground) 12%, transparent);
-    color: var(--color-foreground);
-    cursor: pointer;
-    transition:
-      background 0.15s,
-      transform 0.15s;
-  }
-
-  .act svg {
-    flex: 0 0 auto;
-    width: 60%;
-    height: 60%;
-  }
-
-  .act:hover {
-    background: color-mix(in oklch, var(--color-foreground) 22%, transparent);
-    transform: scale(1.08);
-  }
-
-  .act-primary {
-    background: var(--round-color);
-    color: var(--color-background);
-  }
-
-  .act-primary:hover {
-    filter: brightness(1.12);
-    background: var(--round-color);
+    transform: translateY(0) scale(1);
   }
 
   /* 右键菜单由 Rust 侧原生弹出，可超出小窗口边界，故无需 HTML 菜单样式 */
