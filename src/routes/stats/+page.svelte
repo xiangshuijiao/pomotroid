@@ -10,6 +10,7 @@
     onSessionsCleared,
     statsGetDetailed,
     statsGetHeatmap,
+    statsGetRange,
   } from '$lib/ipc';
   import { settings } from '$lib/stores/settings';
   import { applyTheme } from '$lib/stores/theme';
@@ -18,20 +19,83 @@
   import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
   import { isMac } from '$lib/utils/platform';
   import type { UnlistenFn } from '@tauri-apps/api/event';
-  import type { DetailedStats, HeatmapStats } from '$lib/types';
+  import type { DetailedStats, HeatmapStats, RangeStats } from '$lib/types';
   import * as m from '$paraglide/messages.js';
   import { info, error as logError } from '@tauri-apps/plugin-log';
 
   import DailyView from '$lib/components/stats/DailyView.svelte';
   import WeeklyView from '$lib/components/stats/WeeklyView.svelte';
   import YearlyView from '$lib/components/stats/YearlyView.svelte';
+  import PeriodView, { type Period } from '$lib/components/stats/PeriodView.svelte';
 
-  type Tab = 'today' | 'week' | 'alltime';
+  type Tab = 'period' | 'today' | 'week' | 'alltime';
 
-  let activeTab = $state<Tab>('today');
+  let activeTab = $state<Tab>('period');
   let detailed = $state<DetailedStats | null>(null);
   let heatmap = $state<HeatmapStats | null>(null);
   let heatmapLoaded = $state(false);
+
+  // 周期视图状态
+  let period = $state<Period>('week');
+  let anchor = $state<string>(todayStr());
+  let rangeStats = $state<RangeStats | null>(null);
+  let rangeLoading = $state(false);
+
+  function todayStr(): string {
+    const d = new Date();
+    return [
+      d.getFullYear(),
+      String(d.getMonth() + 1).padStart(2, '0'),
+      String(d.getDate()).padStart(2, '0'),
+    ].join('-');
+  }
+
+  /** 根据 period + anchor 计算区间并拉取数据。 */
+  async function loadRange() {
+    rangeLoading = true;
+    try {
+      const d = new Date(anchor + 'T00:00:00');
+      let start: string;
+      let end: string;
+      if (period === 'day') {
+        start = end = anchor;
+      } else if (period === 'week') {
+        const dow = (d.getDay() + 6) % 7;
+        const s = new Date(d);
+        s.setDate(d.getDate() - dow);
+        const e = new Date(s);
+        e.setDate(s.getDate() + 6);
+        start = fmt(s);
+        end = fmt(e);
+      } else if (period === 'month') {
+        start = fmt(new Date(d.getFullYear(), d.getMonth(), 1));
+        end = fmt(new Date(d.getFullYear(), d.getMonth() + 1, 0));
+      } else {
+        start = fmt(new Date(d.getFullYear(), 0, 1));
+        end = fmt(new Date(d.getFullYear(), 11, 31));
+      }
+      rangeStats = await statsGetRange(start, end);
+    } catch (e) {
+      await logError(`[stats] failed to load range: ${e}`);
+    } finally {
+      rangeLoading = false;
+    }
+  }
+
+  function fmt(d: Date): string {
+    return [
+      d.getFullYear(),
+      String(d.getMonth() + 1).padStart(2, '0'),
+      String(d.getDate()).padStart(2, '0'),
+    ].join('-');
+  }
+
+  $effect(() => {
+    // 依赖 period / anchor，任一变化都重新拉取
+    void period;
+    void anchor;
+    if (activeTab === 'period') void loadRange();
+  });
 
   async function switchTab(tab: Tab) {
     activeTab = tab;
@@ -160,6 +224,9 @@
 
   <!-- Tab bar -->
   <div class="tabs">
+    <button class="tab" class:active={activeTab === 'period'} onclick={() => switchTab('period')}
+      >周期</button
+    >
     <button class="tab" class:active={activeTab === 'today'} onclick={() => switchTab('today')}
       >{m.stats_tab_today()}</button
     >
@@ -173,7 +240,9 @@
 
   <!-- Content -->
   <div class="content">
-    {#if activeTab === 'today'}
+    {#if activeTab === 'period'}
+      <PeriodView bind:period bind:anchor stats={rangeStats} loading={rangeLoading} />
+    {:else if activeTab === 'today'}
       <DailyView today={detailed?.today ?? null} />
     {:else if activeTab === 'week'}
       <WeeklyView week={detailed?.week ?? null} streak={detailed?.streak ?? null} />

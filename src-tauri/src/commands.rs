@@ -1005,6 +1005,20 @@ pub struct HeatmapStats {
     pub longest_streak: u32,
 }
 
+/// 任意日期区间的统计（日/周/月/年视图共用）。
+#[tauri::command]
+pub fn stats_get_range(
+    db: State<'_, DbState>,
+    start: String,
+    end: String,
+) -> Result<queries::RangeStats, String> {
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    queries::get_range_stats(&conn, &start, &end).map_err(|e| {
+        log::error!("[stats] failed to query range stats {start}..{end}: {e}");
+        e.to_string()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use rusqlite::Connection;

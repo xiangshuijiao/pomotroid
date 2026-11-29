@@ -3,7 +3,11 @@
   import * as m from '$paraglide/messages.js';
   import { getLocale } from '$paraglide/runtime.js';
 
-  let { heatmap }: { heatmap: HeatmapStats | null } = $props();
+  let {
+    heatmap,
+    year = $bindable(new Date().getFullYear()),
+    hideNav = false,
+  }: { heatmap: HeatmapStats | null; year?: number; hideNav?: boolean } = $props();
 
   // Heatmap grid constants
   const CELL = 11;
@@ -27,7 +31,7 @@
 
   // Year navigation state
   const currentYear = new Date().getFullYear();
-  let selectedYear = $state(currentYear);
+  let selectedYear = $derived(year);
 
   // Earliest year with recorded sessions (determines how far back the user can navigate)
   const firstYear = $derived.by(() => {
@@ -164,47 +168,49 @@
     <div class="heatmap-section">
       <div class="heatmap-wrap">
         <!-- Year navigation -->
-        <div class="year-nav">
-          <button
-            class="year-btn"
-            onclick={() => {
-              selectedYear -= 1;
-              tooltip = null;
-            }}
-            disabled={selectedYear <= firstYear}
-            aria-label={m.stats_prev_year()}
-          >
-            <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <polyline
-                points="9,2 4,7 9,12"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
-          </button>
-          <span class="year-label">{selectedYear}</span>
-          <button
-            class="year-btn"
-            onclick={() => {
-              selectedYear += 1;
-              tooltip = null;
-            }}
-            disabled={selectedYear >= currentYear}
-            aria-label={m.stats_next_year()}
-          >
-            <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <polyline
-                points="5,2 10,7 5,12"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
-          </button>
-        </div>
+        {#if !hideNav}
+          <div class="year-nav">
+            <button
+              class="year-btn"
+              onclick={() => {
+                year -= 1;
+                tooltip = null;
+              }}
+              disabled={selectedYear <= firstYear}
+              aria-label={m.stats_prev_year()}
+            >
+              <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+                <polyline
+                  points="9,2 4,7 9,12"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </button>
+            <span class="year-label">{selectedYear}</span>
+            <button
+              class="year-btn"
+              onclick={() => {
+                year += 1;
+                tooltip = null;
+              }}
+              disabled={selectedYear >= currentYear}
+              aria-label={m.stats_next_year()}
+            >
+              <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+                <polyline
+                  points="5,2 10,7 5,12"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </button>
+          </div>
+        {/if}
 
         <!-- Heatmap SVG -->
         <svg

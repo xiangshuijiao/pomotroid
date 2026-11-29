@@ -34,7 +34,7 @@ use commands::{
     settings_get, settings_reset_defaults, settings_set,
     shortcuts_reload,
     sessions_clear,
-    stats_get_detailed, stats_get_heatmap,
+    stats_get_detailed, stats_get_heatmap, stats_get_range,
     sync_get_config, sync_set_config, sync_now, sync_pull, sync_push,
     quiet_snooze, quiet_snooze_state, workday_today,
     themes_list,
@@ -463,6 +463,7 @@ pub fn run() {
             // Stats
             stats_get_detailed,
             stats_get_heatmap,
+            stats_get_range,
             // GitHub sync
             sync_get_config,
             sync_set_config,

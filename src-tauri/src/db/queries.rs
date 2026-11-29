@@ -218,6 +218,95 @@ pub fn get_heatmap_data(conn: &Connection) -> Result<Vec<HeatmapEntry>> {
     rows
 }
 
+/// 任意日期区间的统计（日/周/月/年视图共用）。
+#[derive(Debug, Serialize)]
+pub struct RangeStats {
+    /// 区间内完成的番茄数
+    pub rounds: u32,
+    /// 区间内专注分钟数
+    pub focus_mins: u32,
+    /// 区间内启动过的番茄数（用于完成率）
+    pub started: u32,
+    /// 按小时分布（0-23），跨多天时是累计值
+    pub by_hour: Vec<u32>,
+    /// 每天完成的番茄数，只包含有记录的日子
+    pub days: Vec<DayStat>,
+}
+
+/// 查询 `[start, end]`（含两端，`YYYY-MM-DD`）区间的统计。
+pub fn get_range_stats(conn: &Connection, start: &str, end: &str) -> Result<RangeStats> {
+    let started: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sessions
+         WHERE round_type = 'work'
+         AND date(started_at, 'unixepoch', 'localtime') BETWEEN ?1 AND ?2",
+        params![start, end],
+        |r| r.get(0),
+    )?;
+
+    let rounds: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sessions
+         WHERE round_type = 'work' AND completed = 1
+         AND date(started_at, 'unixepoch', 'localtime') BETWEEN ?1 AND ?2",
+        params![start, end],
+        |r| r.get(0),
+    )?;
+
+    let focus_secs: i64 = conn.query_row(
+        "SELECT COALESCE(SUM(duration_secs), 0) FROM sessions
+         WHERE round_type = 'work' AND completed = 1
+         AND date(started_at, 'unixepoch', 'localtime') BETWEEN ?1 AND ?2",
+        params![start, end],
+        |r| r.get(0),
+    )?;
+
+    let mut by_hour = vec![0u32; 24];
+    {
+        let mut stmt = conn.prepare(
+            "SELECT CAST(strftime('%H', datetime(started_at, 'unixepoch', 'localtime')) AS INTEGER) as h,
+                    COUNT(*) as cnt
+             FROM sessions
+             WHERE round_type = 'work' AND completed = 1
+             AND date(started_at, 'unixepoch', 'localtime') BETWEEN ?1 AND ?2
+             GROUP BY h",
+        )?;
+        let rows = stmt.query_map(params![start, end], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, u32>(1)?))
+        })?;
+        for row in rows.flatten() {
+            let (h, cnt) = row;
+            if (0..24).contains(&h) {
+                by_hour[h as usize] = cnt;
+            }
+        }
+    }
+
+    let days = {
+        let mut stmt = conn.prepare(
+            "SELECT date(started_at, 'unixepoch', 'localtime') as day,
+                    COUNT(*) as cnt
+             FROM sessions
+             WHERE round_type = 'work' AND completed = 1
+             AND date(started_at, 'unixepoch', 'localtime') BETWEEN ?1 AND ?2
+             GROUP BY day
+             ORDER BY day",
+        )?;
+        let rows = stmt
+            .query_map(params![start, end], |r| {
+                Ok(DayStat { date: r.get(0)?, rounds: r.get(1)? })
+            })?
+            .collect::<Result<Vec<_>>>()?;
+        rows
+    };
+
+    Ok(RangeStats {
+        rounds: rounds as u32,
+        focus_mins: ((focus_secs + 30) / 60) as u32,
+        started: started as u32,
+        by_hour,
+        days,
+    })
+}
+
 /// Current and longest work-session streaks (consecutive local calendar days).
 /// A streak stays active until midnight: if yesterday had sessions but today does not,
 /// the streak is still counted as current.

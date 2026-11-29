@@ -11,6 +11,7 @@ import type {
   CustomAudioInfo,
   DetailedStats,
   HeatmapStats,
+  RangeStats,
   UpdateInfo,
   ReminderPayload,
   ReminderSnapshot,
@@ -177,6 +178,10 @@ export const statsGetDetailed = () => invoke<DetailedStats>('stats_get_detailed'
 
 /** Heatmap entries + lifetime totals (All Time tab). */
 export const statsGetHeatmap = () => invoke<HeatmapStats>('stats_get_heatmap');
+
+/** 任意日期区间（含两端，YYYY-MM-DD）的统计，供日/周/月/年视图共用。 */
+export const statsGetRange = (start: string, end: string) =>
+  invoke<RangeStats>('stats_get_range', { start, end });
 
 // --- Platform commands ---
 

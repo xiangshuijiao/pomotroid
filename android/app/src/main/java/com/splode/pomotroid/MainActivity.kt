@@ -186,6 +186,7 @@ private fun MainScaffold(
                     allTime = allTime,
                     streak = streak,
                     today = today,
+                    db = app.db,
                 )
                 2 -> SettingsScreen(
                     settings = settings,

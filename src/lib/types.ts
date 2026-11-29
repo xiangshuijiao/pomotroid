@@ -149,3 +149,12 @@ export interface HeatmapStats {
   total_hours: number;
   longest_streak: number;
 }
+
+/** Returned by stats_get_range — 任意日期区间的统计。 */
+export interface RangeStats {
+  rounds: number;
+  focus_mins: number;
+  started: number;
+  by_hour: number[]; // 24 entries
+  days: DayStat[];
+}

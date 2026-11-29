@@ -132,6 +132,69 @@ class Db(context: Context) : SQLiteOpenHelper(context, NAME, null, VERSION) {
 
     data class TodayStat(val rounds: Int, val focusSecs: Long, val hourly: IntArray)
 
+    /** 任意日期区间（含两端，YYYY-MM-DD）的统计，供日/周/月/年视图共用。 */
+    data class RangeStat(
+        val rounds: Int,
+        val focusSecs: Long,
+        val started: Int,
+        val hourly: IntArray,
+        val days: List<DayStat>,
+    )
+
+    fun rangeStats(start: String, end: String): RangeStat {
+        val started = readableDatabase.rawQuery(
+            """SELECT COUNT(*) FROM sessions
+                WHERE round_type = 'work'
+                  AND date(started_at, 'unixepoch', 'localtime') BETWEEN ? AND ?""",
+            arrayOf(start, end),
+        ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
+        val rounds = readableDatabase.rawQuery(
+            """SELECT COUNT(*) FROM sessions
+                WHERE round_type = 'work' AND completed = 1
+                  AND date(started_at, 'unixepoch', 'localtime') BETWEEN ? AND ?""",
+            arrayOf(start, end),
+        ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
+        val focusSecs = readableDatabase.rawQuery(
+            """SELECT COALESCE(SUM(duration_secs), 0) FROM sessions
+                WHERE round_type = 'work' AND completed = 1
+                  AND date(started_at, 'unixepoch', 'localtime') BETWEEN ? AND ?""",
+            arrayOf(start, end),
+        ).use { if (it.moveToFirst()) it.getLong(0) else 0L }
+
+        val hourly = IntArray(24)
+        readableDatabase.rawQuery(
+            """SELECT CAST(strftime('%H', datetime(started_at, 'unixepoch', 'localtime')) AS INTEGER) AS h,
+                      COUNT(*) AS cnt
+                 FROM sessions
+                WHERE round_type = 'work' AND completed = 1
+                  AND date(started_at, 'unixepoch', 'localtime') BETWEEN ? AND ?
+                GROUP BY h""",
+            arrayOf(start, end),
+        ).use { c ->
+            while (c.moveToNext()) {
+                val h = c.getInt(0)
+                if (h in 0..23) hourly[h] = c.getInt(1)
+            }
+        }
+
+        val days = ArrayList<DayStat>()
+        readableDatabase.rawQuery(
+            """SELECT date(started_at, 'unixepoch', 'localtime') AS day, COUNT(*) AS cnt
+                 FROM sessions
+                WHERE round_type = 'work' AND completed = 1
+                  AND date(started_at, 'unixepoch', 'localtime') BETWEEN ? AND ?
+                GROUP BY day
+                ORDER BY day""",
+            arrayOf(start, end),
+        ).use { c ->
+            while (c.moveToNext()) days.add(DayStat(c.getString(0), c.getInt(1)))
+        }
+
+        return RangeStat(rounds, focusSecs, started, hourly, days)
+    }
+
     fun today(): TodayStat {
         val hourly = IntArray(24)
         var rounds = 0
