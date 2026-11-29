@@ -154,5 +154,9 @@
   "floating_ball_menu_open": "Abrir janela principal",
   "floating_ball_menu_settings": "Configurações",
   "floating_ball_menu_reset": "Redefinir temporizador",
-  "floating_ball_menu_hide": "Ocultar bola"
+  "floating_ball_menu_hide": "Ocultar bola",
+  "floating_ball_menu_start": "Iniciar foco",
+  "floating_ball_menu_pause": "Pausar",
+  "floating_ball_menu_skip": "Pular rodada",
+  "floating_ball_menu_toggle_aot": "Alternar sempre no topo"
 }

@@ -1,0 +1,300 @@
+package com.splode.pomotroid.floating
+
+import android.app.Notification
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.PixelFormat
+import android.os.Build
+import android.os.IBinder
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.lifecycle.setViewTreeViewModelStoreOwner
+import androidx.savedstate.SavedStateRegistry
+import androidx.savedstate.SavedStateRegistryController
+import androidx.savedstate.SavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.splode.pomotroid.MainActivity
+import com.splode.pomotroid.PomotroidApp
+import com.splode.pomotroid.R
+import com.splode.pomotroid.timer.RoundType
+import com.splode.pomotroid.timer.TimerState
+import com.splode.pomotroid.ui.components.TimerRing
+import com.splode.pomotroid.ui.theme.PomotroidTheme
+import com.splode.pomotroid.ui.theme.Themes
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+
+/**
+ * 悬浮球：在其他应用上层显示环形进度与剩余时间。
+ *
+ * 需要 SYSTEM_ALERT_WINDOW 权限。拖动时用原始坐标差直接更新 LayoutParams，
+ * 不做任何 DPI 换算（Android 的 WindowManager 坐标本身就是物理像素），
+ * 因此不会出现桌面版那种「鼠标移出去老远才动一点点」的问题。
+ */
+class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, SavedStateRegistryOwner {
+
+    private val lifecycleRegistry = LifecycleRegistry(this)
+    private val store = ViewModelStore()
+    private val savedStateController = SavedStateRegistryController.create(this)
+
+    override val lifecycle: Lifecycle get() = lifecycleRegistry
+    override val viewModelStore: ViewModelStore get() = store
+    override val savedStateRegistry: SavedStateRegistry get() = savedStateController.savedStateRegistry
+
+    private lateinit var wm: WindowManager
+    private var view: ComposeView? = null
+    private var params: WindowManager.LayoutParams? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private var state by mutableStateOf(TimerState())
+    private var opacity by mutableStateOf(0.9f)
+    private var ballSize by mutableStateOf(120)
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        savedStateController.performRestore(null)
+        lifecycleRegistry.currentState = Lifecycle.State.CREATED
+        wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        startForegroundCompat(buildNotification())
+        addBall()
+
+        val app = applicationContext as PomotroidApp
+        scope.launch {
+            app.timerEngine.state.collectLatest { state = it }
+        }
+        scope.launch {
+            app.settings.collectLatest { s ->
+                opacity = (s.floatingBallOpacity / 100f).coerceIn(0.2f, 1f)
+                ballSize = s.floatingBallSize
+                updateSize()
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        view?.let { runCatching { wm.removeView(it) } }
+        view = null
+        lifecycleRegistry.currentState = Lifecycle.State.DESTROYED
+        super.onDestroy()
+    }
+
+    private fun addBall() {
+        val sizePx = dp(ballSize)
+        val p = WindowManager.LayoutParams(
+            sizePx,
+            sizePx,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            else
+                @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 24
+            y = 240
+        }
+        params = p
+
+        val cv = ComposeView(this).apply {
+            setViewTreeLifecycleOwner(this@FloatingBallService)
+            setViewTreeViewModelStoreOwner(this@FloatingBallService)
+            setViewTreeSavedStateRegistryOwner(this@FloatingBallService)
+            setContent {
+                PomotroidTheme(spec = Themes.Dark) {
+                    FloatingBallContent(
+                        state = state,
+                        opacity = opacity,
+                        onTap = { openMain() },
+                    )
+                }
+            }
+        }
+        attachDrag(cv)
+        view = cv
+        wm.addView(cv, p)
+        lifecycleRegistry.currentState = Lifecycle.State.RESUMED
+    }
+
+    private fun updateSize() {
+        val v = view ?: return
+        val p = params ?: return
+        val px = dp(ballSize)
+        if (p.width == px && p.height == px) return
+        p.width = px
+        p.height = px
+        runCatching { wm.updateViewLayout(v, p) }
+    }
+
+    /**
+     * 拖动：记录按下时的窗口坐标与手指原始坐标，移动时用差值直接更新。
+     * 不做 DPI 换算，也不做异步查询，因此完全跟手。
+     */
+    private fun attachDrag(v: View) {
+        var downRawX = 0f
+        var downRawY = 0f
+        var startX = 0
+        var startY = 0
+        var dragging = false
+        var moved = false
+
+        v.setOnTouchListener { _, e ->
+            val p = params ?: return@setOnTouchListener false
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = e.rawX
+                    downRawY = e.rawY
+                    startX = p.x
+                    startY = p.y
+                    dragging = true
+                    moved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!dragging) return@setOnTouchListener false
+                    val dx = e.rawX - downRawX
+                    val dy = e.rawY - downRawY
+                    if (!moved && (kotlin.math.abs(dx) > 8f || kotlin.math.abs(dy) > 8f)) moved = true
+                    if (moved) {
+                        p.x = startX + dx.toInt()
+                        p.y = startY + dy.toInt()
+                        runCatching { wm.updateViewLayout(v, p) }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    dragging = false
+                    if (!moved) v.performClick()
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    dragging = false
+                    true
+                }
+                else -> false
+            }
+        }
+        v.setOnClickListener { openMain() }
+    }
+
+    private fun openMain() {
+        val i = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        startActivity(i)
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun startForegroundCompat(n: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIF_ID, n)
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        val open = PendingIntent.getActivity(
+            this, 0,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(this, PomotroidApp.CHANNEL_FLOATING)
+            .setContentTitle("悬浮球运行中")
+            .setContentText("点击回到 Pomotroid")
+            .setSmallIcon(R.drawable.ic_stat_timer)
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setContentIntent(open)
+            .build()
+    }
+
+    companion object {
+        private const val NOTIF_ID = 2002
+
+        fun start(context: Context) {
+            val i = Intent(context, FloatingBallService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(i)
+            } else {
+                context.startService(i)
+            }
+        }
+
+        fun stop(context: Context) {
+            context.stopService(Intent(context, FloatingBallService::class.java))
+        }
+    }
+}
+
+@Composable
+private fun FloatingBallContent(
+    state: TimerState,
+    opacity: Float,
+    onTap: () -> Unit,
+) {
+    val accent = when (state.roundType) {
+        RoundType.WORK -> Color(0xFFE4573D)
+        RoundType.SHORT_BREAK -> Color(0xFF4A9E8F)
+        RoundType.LONG_BREAK -> Color(0xFF5B8FC7)
+    }
+    val timeText = "%02d:%02d".format(state.remainingSecs / 60, state.remainingSecs % 60)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clip(CircleShape)
+            .background(Color(0xFF1C1C1E).copy(alpha = opacity)),
+        contentAlignment = Alignment.Center,
+    ) {
+        TimerRing(
+            progress = state.progress,
+            timeText = timeText,
+            label = "",
+            accent = accent,
+            size = 120.dp,
+            strokeWidth = 7.dp,
+        )
+    }
+}

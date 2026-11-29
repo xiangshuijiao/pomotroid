@@ -1,0 +1,92 @@
+package com.splode.pomotroid.reminder
+
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import com.splode.pomotroid.settings.Settings
+
+/**
+ * 番茄结束强提醒的调度器。
+ *
+ * 与桌面版逻辑一致：
+ * 1. 工作段自然结束时立即弹一次（可配置重提醒/轻提醒）；
+ * 2. 之后每隔 N 分钟再弹一次，直到用户手动开始下一个番茄；
+ * 3. 休息可以自动开始，但下一个番茄必须手动点。
+ *
+ * Android 上「全屏置顶」由 [ReminderActivity] 实现，定时由 AlarmManager 驱动，
+ * 这样即使进程被回收也能按时弹出。
+ */
+object ReminderScheduler {
+
+    const val ACTION_REMINDER = "com.splode.pomotroid.action.REMINDER"
+    const val EXTRA_STRONG = "strong"
+    const val EXTRA_POPUP_COUNT = "popup_count"
+    const val EXTRA_WORK_ENDED_AT = "work_ended_at"
+
+    private const val REQ_REPEAT = 1001
+
+    /** 工作段结束：立即弹一次，并排好下一次。 */
+    fun onWorkCompleted(context: Context, settings: Settings) {
+        if (!settings.reminderEnabled) return
+        val now = System.currentTimeMillis()
+        fire(context, settings, strong = settings.reminderInitialStrong, popupCount = 1, workEndedAt = now)
+        scheduleNext(context, settings, popupCount = 2, workEndedAt = now)
+    }
+
+    /** 排下一次提醒。 */
+    fun scheduleNext(context: Context, settings: Settings, popupCount: Int, workEndedAt: Long) {
+        if (!settings.reminderEnabled) return
+        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val triggerAt = System.currentTimeMillis() + settings.reminderIntervalMins.coerceAtLeast(1) * 60_000L
+        val pi = pendingIntent(context, strong = true, popupCount = popupCount, workEndedAt = workEndedAt)
+
+        val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            am.canScheduleExactAlarms()
+        } else true
+
+        if (canExact) {
+            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+        } else {
+            // 没有精确闹钟权限时退化为非精确闹钟，仍能提醒，只是可能有几分钟偏差
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+        }
+    }
+
+    /** 用户开始/重置下一轮：取消所有待触发的提醒。 */
+    fun cancel(context: Context) {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        am.cancel(pendingIntent(context, strong = true, popupCount = 0, workEndedAt = 0))
+    }
+
+    /** 立即弹出提醒 Activity。 */
+    fun fire(context: Context, settings: Settings, strong: Boolean, popupCount: Int, workEndedAt: Long) {
+        val intent = Intent(context, ReminderActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(EXTRA_STRONG, strong)
+            putExtra(EXTRA_POPUP_COUNT, popupCount)
+            putExtra(EXTRA_WORK_ENDED_AT, workEndedAt)
+            putExtra("fullscreen", settings.reminderFullscreen)
+            putExtra("auto_dismiss_secs", if (strong || !settings.reminderAutoDismiss) 0 else settings.reminderAutoDismissSecs)
+            putExtra("vibrate", settings.reminderVibrate)
+            putExtra("interval_mins", settings.reminderIntervalMins)
+        }
+        context.startActivity(intent)
+    }
+
+    private fun pendingIntent(context: Context, strong: Boolean, popupCount: Int, workEndedAt: Long): PendingIntent {
+        val intent = Intent(context, ReminderReceiver::class.java).apply {
+            action = ACTION_REMINDER
+            putExtra(EXTRA_STRONG, strong)
+            putExtra(EXTRA_POPUP_COUNT, popupCount)
+            putExtra(EXTRA_WORK_ENDED_AT, workEndedAt)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            REQ_REPEAT,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+}

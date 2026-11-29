@@ -190,5 +190,9 @@
   "floating_ball_menu_open": "Open main window",
   "floating_ball_menu_settings": "Settings",
   "floating_ball_menu_reset": "Reset timer",
-  "floating_ball_menu_hide": "Hide ball"
+  "floating_ball_menu_hide": "Hide ball",
+  "floating_ball_menu_start": "Start focus",
+  "floating_ball_menu_pause": "Pause",
+  "floating_ball_menu_skip": "Skip round",
+  "floating_ball_menu_toggle_aot": "Toggle always on top"
 }

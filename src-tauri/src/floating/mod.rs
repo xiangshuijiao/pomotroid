@@ -13,16 +13,23 @@ use crate::settings::Settings;
 pub const LABEL: &str = "floating";
 
 /// 右键菜单项 ID。菜单由 Rust 侧创建，事件通过 `floating:menu` 回传前端。
+pub const MENU_TOGGLE: &str = "floating-toggle";
+pub const MENU_RESET: &str = "floating-reset";
+pub const MENU_SKIP: &str = "floating-skip";
 pub const MENU_OPEN: &str = "floating-open";
 pub const MENU_SETTINGS: &str = "floating-settings";
-pub const MENU_RESET: &str = "floating-reset";
+pub const MENU_TOGGLE_AOT: &str = "floating-toggle-aot";
 pub const MENU_HIDE: &str = "floating-hide";
 
 /// 右键菜单文案（由前端按当前语言传入）。
 pub struct MenuLabels {
+    pub start: String,
+    pub pause: String,
+    pub reset: String,
+    pub skip: String,
     pub open: String,
     pub settings: String,
-    pub reset: String,
+    pub toggle_aot: String,
     pub hide: String,
 }
 
@@ -30,25 +37,45 @@ pub struct MenuLabels {
 ///
 /// 悬浮球窗口只有 72–240px，HTML 菜单会被窗口边界裁掉，因此改用原生菜单，
 /// 它可以绘制到窗口之外。
-pub fn show_context_menu(app: &AppHandle, labels: MenuLabels) -> tauri::Result<()> {
+pub fn show_context_menu(
+    app: &AppHandle,
+    labels: MenuLabels,
+    is_running: bool,
+    always_on_top: bool,
+) -> tauri::Result<()> {
     let Some(win) = app.get_webview_window(LABEL) else {
         return Ok(());
     };
+
+    // 开始/暂停合并为一项，按当前状态显示对应文案
+    let toggle_label = if is_running { &labels.pause } else { &labels.start };
+    let toggle = MenuItem::with_id(app, MENU_TOGGLE, toggle_label, true, None::<&str>)?;
+    let reset = MenuItem::with_id(app, MENU_RESET, &labels.reset, true, None::<&str>)?;
+    let skip = MenuItem::with_id(app, MENU_SKIP, &labels.skip, true, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
     let open = MenuItem::with_id(app, MENU_OPEN, &labels.open, true, None::<&str>)?;
     let settings = MenuItem::with_id(app, MENU_SETTINGS, &labels.settings, true, None::<&str>)?;
-    let reset = MenuItem::with_id(app, MENU_RESET, &labels.reset, true, None::<&str>)?;
-    let sep = PredefinedMenuItem::separator(app)?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let aot = MenuItem::with_id(app, MENU_TOGGLE_AOT, &labels.toggle_aot, true, None::<&str>)?;
     let hide = MenuItem::with_id(app, MENU_HIDE, &labels.hide, true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &settings, &reset, &sep, &hide])?;
+
+    let menu = Menu::with_items(
+        app,
+        &[&toggle, &reset, &skip, &sep1, &open, &settings, &sep2, &aot, &hide],
+    )?;
+    let _ = always_on_top;
     menu.popup(win.as_ref().window())
 }
 
 /// 把原生菜单的点击结果转发给悬浮球前端处理。
 pub fn handle_menu_event(app: &AppHandle, id: &str) {
     let action = match id {
+        MENU_TOGGLE => "toggle",
+        MENU_RESET => "reset",
+        MENU_SKIP => "skip",
         MENU_OPEN => "open",
         MENU_SETTINGS => "settings",
-        MENU_RESET => "reset",
+        MENU_TOGGLE_AOT => "toggle-aot",
         MENU_HIDE => "hide",
         _ => return,
     };

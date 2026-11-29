@@ -154,5 +154,9 @@
   "floating_ball_menu_open": "Abrir ventana principal",
   "floating_ball_menu_settings": "Ajustes",
   "floating_ball_menu_reset": "Reiniciar temporizador",
-  "floating_ball_menu_hide": "Ocultar bola"
+  "floating_ball_menu_hide": "Ocultar bola",
+  "floating_ball_menu_start": "Iniciar concentración",
+  "floating_ball_menu_pause": "Pausar",
+  "floating_ball_menu_skip": "Saltar ronda",
+  "floating_ball_menu_toggle_aot": "Alternar siempre visible"
 }

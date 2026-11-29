@@ -154,5 +154,9 @@
   "floating_ball_menu_open": "Ana pencereyi aç",
   "floating_ball_menu_settings": "Ayarlar",
   "floating_ball_menu_reset": "Zamanlayıcıyı sıfırla",
-  "floating_ball_menu_hide": "Topu gizle"
+  "floating_ball_menu_hide": "Topu gizle",
+  "floating_ball_menu_start": "Odağı başlat",
+  "floating_ball_menu_pause": "Duraklat",
+  "floating_ball_menu_skip": "Turu atla",
+  "floating_ball_menu_toggle_aot": "Her zaman üstte değiştir"
 }

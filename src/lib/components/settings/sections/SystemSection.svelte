@@ -2,6 +2,13 @@
   import { onMount } from 'svelte';
   import { settings } from '$lib/stores/settings';
   import { setSetting, resetSettings, clearSessionHistory, traySupported } from '$lib/ipc';
+  import {
+    syncGetConfig,
+    syncSetConfig,
+    syncNow,
+    syncPull,
+    syncPush,
+  } from '$lib/ipc';
   import SettingsToggle from '$lib/components/settings/SettingsToggle.svelte';
   import * as m from '$paraglide/messages.js';
   import { setLocale } from '$lib/locale.svelte.js';
@@ -95,6 +102,67 @@
       localPort = String($settings.websocket_port);
     }
   }
+
+  // --- GitHub 云同步 ---
+  let syncRepo = $state('');
+  let syncBranch = $state('main');
+  let syncToken = $state('');
+  let syncInterval = $state(30);
+  let syncHasToken = $state(false);
+  let syncBusy = $state(false);
+  let syncMessage = $state('');
+  let syncError = $state(false);
+
+  onMount(async () => {
+    try {
+      const cfg = await syncGetConfig();
+      syncRepo = cfg.repo;
+      syncBranch = cfg.branch;
+      syncInterval = cfg.interval_mins;
+      syncHasToken = cfg.has_token;
+    } catch {
+      /* 非 Tauri 环境忽略 */
+    }
+  });
+
+  async function saveSyncConfig() {
+    try {
+      await syncSetConfig({
+        repo: syncRepo,
+        branch: syncBranch || 'main',
+        token: syncToken,
+        enabled: true,
+        intervalMins: syncInterval,
+      });
+      if (syncToken) {
+        syncHasToken = true;
+        syncToken = '';
+      }
+    } catch (e) {
+      syncMessage = String(e);
+      syncError = true;
+    }
+  }
+
+  async function runSync(fn: () => Promise<{ message: string }>) {
+    syncBusy = true;
+    syncMessage = '';
+    syncError = false;
+    try {
+      await saveSyncConfig();
+      const r = await fn();
+      syncMessage = r.message;
+    } catch (e) {
+      syncMessage = String(e);
+      syncError = true;
+    } finally {
+      syncBusy = false;
+    }
+  }
+
+  const handleSyncNow = () => runSync(syncNow);
+  const handleSyncPull = () => runSync(syncPull);
+  const handleSyncPush = () => runSync(syncPush);
 </script>
 
 <div class="section">
@@ -317,6 +385,69 @@
     />
   {/if}
 
+  <div class="group-heading">GitHub 云同步</div>
+
+  <div class="sync-group">
+    <div class="sync-row">
+      <span class="sync-label">仓库</span>
+      <input
+        class="sync-input"
+        type="text"
+        placeholder="owner/repo"
+        bind:value={syncRepo}
+        onblur={saveSyncConfig}
+      />
+    </div>
+    <div class="sync-row">
+      <span class="sync-label">分支</span>
+      <input
+        class="sync-input"
+        type="text"
+        placeholder="main"
+        bind:value={syncBranch}
+        onblur={saveSyncConfig}
+      />
+    </div>
+    <div class="sync-row">
+      <span class="sync-label">Token</span>
+      <input
+        class="sync-input"
+        type="password"
+        placeholder={syncHasToken ? '已设置（留空则不修改）' : 'ghp_...'}
+        bind:value={syncToken}
+        onblur={saveSyncConfig}
+      />
+    </div>
+    <div class="sync-row">
+      <span class="sync-label">自动同步间隔</span>
+      <input
+        class="sync-input sync-input--num"
+        type="number"
+        min="5"
+        max="1440"
+        bind:value={syncInterval}
+        onblur={saveSyncConfig}
+      />
+    </div>
+
+    <div class="sync-actions">
+      <button class="sync-btn sync-btn--primary" onclick={handleSyncNow} disabled={syncBusy}>
+        {syncBusy ? '同步中…' : '立即同步'}
+      </button>
+      <button class="sync-btn" onclick={handleSyncPull} disabled={syncBusy}>仅拉取</button>
+      <button class="sync-btn" onclick={handleSyncPush} disabled={syncBusy}>仅推送</button>
+    </div>
+
+    {#if syncMessage}
+      <p class="sync-note" class:sync-note--error={syncError}>{syncMessage}</p>
+    {/if}
+
+    <p class="sync-note">
+      数据以 JSON 提交到仓库根目录的 <code>pomotroid-sync.json</code>。同步采用「并集合并」，
+      多台设备各自记录都会保留，重复同步不会产生重复数据。Token 需要 <code>repo</code> 权限。
+    </p>
+  </div>
+
   <div class="group-heading">{m.system_group_data()}</div>
 
   <div class="data-group">
@@ -373,6 +504,98 @@
   .slider-row {
     padding: 14px 20px;
     border-bottom: 1px solid var(--color-separator);
+  }
+
+  /* GitHub 云同步 */
+  .sync-group {
+    padding: 4px 20px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .sync-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .sync-label {
+    flex: 0 0 96px;
+    font-size: 0.82rem;
+    color: var(--color-foreground);
+  }
+
+  .sync-input {
+    flex: 1;
+    min-width: 0;
+    padding: 7px 10px;
+    border-radius: 7px;
+    border: 1px solid var(--color-separator);
+    background: color-mix(in oklch, var(--color-foreground) 4%, transparent);
+    color: var(--color-foreground);
+    font-size: 0.8rem;
+    font-family: inherit;
+  }
+
+  .sync-input:focus {
+    outline: none;
+    border-color: var(--color-focus-round);
+  }
+
+  .sync-input--num {
+    flex: 0 0 90px;
+  }
+
+  .sync-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 4px;
+  }
+
+  .sync-btn {
+    flex: 1;
+    padding: 8px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--color-separator);
+    background: color-mix(in oklch, var(--color-foreground) 6%, transparent);
+    color: var(--color-foreground);
+    font-size: 0.8rem;
+    cursor: pointer;
+    transition: background 0.15s;
+  }
+
+  .sync-btn:hover:not(:disabled) {
+    background: color-mix(in oklch, var(--color-foreground) 12%, transparent);
+  }
+
+  .sync-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .sync-btn--primary {
+    background: var(--color-focus-round);
+    border-color: var(--color-focus-round);
+    color: #fff;
+  }
+
+  .sync-btn--primary:hover:not(:disabled) {
+    filter: brightness(1.1);
+    background: var(--color-focus-round);
+  }
+
+  .sync-note {
+    margin: 0;
+    font-size: 0.72rem;
+    line-height: 1.5;
+    color: var(--color-foreground-darker, var(--color-foreground));
+    opacity: 0.65;
+  }
+
+  .sync-note--error {
+    color: var(--color-focus-round);
+    opacity: 1;
   }
 
   .slider-meta {

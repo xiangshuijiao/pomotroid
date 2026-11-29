@@ -1,0 +1,229 @@
+package com.splode.pomotroid.data
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import java.util.Calendar
+
+/**
+ * 会话记录表。与桌面版 `sessions` 表结构保持一致，便于将来做数据互通。
+ *
+ * `started_at` 存 Unix 秒，`round_type` 为 work / short-break / long-break。
+ */
+class Db(context: Context) : SQLiteOpenHelper(context, NAME, null, VERSION) {
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE sessions (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                started_at    INTEGER NOT NULL,
+                ended_at      INTEGER,
+                round_type    TEXT NOT NULL CHECK(round_type IN ('work', 'short-break', 'long-break')),
+                duration_secs INTEGER NOT NULL CHECK(duration_secs > 0),
+                completed     INTEGER NOT NULL DEFAULT 0 CHECK(completed IN (0, 1))
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX idx_sessions_started_at ON sessions(started_at)")
+        db.execSQL("CREATE INDEX idx_sessions_round_type ON sessions(round_type)")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+
+    /** 开始一轮时插入一条未完成记录，返回行 id。 */
+    fun insertSession(startedAt: Long, roundType: String, durationSecs: Int): Long {
+        val values = ContentValues().apply {
+            put("started_at", startedAt)
+            put("round_type", roundType)
+            put("duration_secs", durationSecs)
+            put("completed", 0)
+        }
+        return writableDatabase.insert("sessions", null, values)
+    }
+
+    /** 自然结束时标记完成。 */
+    fun completeSession(id: Long, endedAt: Long) {
+        val values = ContentValues().apply {
+            put("ended_at", endedAt)
+            put("completed", 1)
+        }
+        writableDatabase.update("sessions", values, "id = ?", arrayOf(id.toString()))
+    }
+
+    /** 中途重置/跳过时删除未完成记录，避免污染统计。 */
+    fun deleteSession(id: Long) {
+        writableDatabase.delete("sessions", "id = ?", arrayOf(id.toString()))
+    }
+
+    fun clearAll() {
+        writableDatabase.delete("sessions", null, null)
+    }
+
+    // ---------------------------------------------------------------------
+    // 统计查询
+    // ---------------------------------------------------------------------
+
+    data class AllTime(val totalRounds: Int, val completedRounds: Int, val totalSecs: Long)
+
+    fun allTime(): AllTime {
+        readableDatabase.rawQuery(
+            """
+            SELECT COUNT(*),
+                   COALESCE(SUM(CASE WHEN completed = 1 THEN 1 ELSE 0 END), 0),
+                   COALESCE(SUM(duration_secs), 0)
+              FROM sessions WHERE round_type = 'work'
+            """.trimIndent(),
+            null
+        ).use { c ->
+            return if (c.moveToFirst()) AllTime(c.getInt(0), c.getInt(1), c.getLong(2))
+            else AllTime(0, 0, 0)
+        }
+    }
+
+    data class DayStat(val date: String, val rounds: Int)
+
+    /** 每天完成的番茄数（含今天），供周视图使用。 */
+    fun dailyStats(): List<DayStat> {
+        val out = ArrayList<DayStat>()
+        readableDatabase.rawQuery(
+            """
+            SELECT date(started_at, 'unixepoch', 'localtime') AS day, COUNT(*) AS cnt
+              FROM sessions
+             WHERE round_type = 'work' AND completed = 1
+             GROUP BY day
+             ORDER BY day
+            """.trimIndent(),
+            null
+        ).use { c ->
+            while (c.moveToNext()) out.add(DayStat(c.getString(0), c.getInt(1)))
+        }
+        return out
+    }
+
+    data class HeatmapEntry(val date: String, val count: Int)
+
+    /** 全部历史每天完成的番茄数，供年视图热力图使用。 */
+    fun heatmap(): List<HeatmapEntry> {
+        val out = ArrayList<HeatmapEntry>()
+        readableDatabase.rawQuery(
+            """
+            SELECT date(started_at, 'unixepoch', 'localtime') AS day, COUNT(*) AS cnt
+              FROM sessions
+             WHERE round_type = 'work' AND completed = 1
+             GROUP BY day
+             ORDER BY day
+            """.trimIndent(),
+            null
+        ).use { c ->
+            while (c.moveToNext()) out.add(HeatmapEntry(c.getString(0), c.getInt(1)))
+        }
+        return out
+    }
+
+    data class TodayStat(val rounds: Int, val focusSecs: Long, val hourly: IntArray)
+
+    fun today(): TodayStat {
+        val hourly = IntArray(24)
+        var rounds = 0
+        var secs = 0L
+        readableDatabase.rawQuery(
+            """
+            SELECT CAST(strftime('%H', datetime(started_at, 'unixepoch', 'localtime')) AS INTEGER) AS h,
+                   COUNT(*) AS cnt,
+                   COALESCE(SUM(duration_secs), 0) AS secs
+              FROM sessions
+             WHERE round_type = 'work' AND completed = 1
+               AND date(started_at, 'unixepoch', 'localtime') = date('now', 'localtime')
+             GROUP BY h
+            """.trimIndent(),
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val h = c.getInt(0)
+                val cnt = c.getInt(1)
+                if (h in 0..23) hourly[h] = cnt
+                rounds += cnt
+                secs += c.getLong(2)
+            }
+        }
+        return TodayStat(rounds, secs, hourly)
+    }
+
+    data class Streak(val current: Int, val longest: Int)
+
+    /** 连续天数：昨天有记录但今天还没有时，连续天数仍然有效。 */
+    fun streak(): Streak {
+        val days = ArrayList<String>()
+        readableDatabase.rawQuery(
+            """
+            SELECT date(started_at, 'unixepoch', 'localtime') AS day
+              FROM sessions
+             WHERE round_type = 'work' AND completed = 1
+             GROUP BY day
+             ORDER BY day
+            """.trimIndent(),
+            null
+        ).use { c ->
+            while (c.moveToNext()) days.add(c.getString(0))
+        }
+        if (days.isEmpty()) return Streak(0, 0)
+
+        val nums = days.mapNotNull { dateToDayNum(it) }
+        if (nums.isEmpty()) return Streak(0, 0)
+
+        val todayNum = dateToDayNum(todayString()) ?: return Streak(0, 0)
+        val last = nums.last()
+        var current = 0
+        if (last == todayNum || last == todayNum - 1) {
+            var expected = last
+            for (n in nums.asReversed()) {
+                if (n == expected) {
+                    current++
+                    expected--
+                } else if (n < expected) {
+                    break
+                }
+            }
+        }
+
+        var longest = 1
+        var run = 1
+        for (i in 1 until nums.size) {
+            if (nums[i] == nums[i - 1] + 1) {
+                run++
+                if (run > longest) longest = run
+            } else if (nums[i] != nums[i - 1]) {
+                run = 1
+            }
+        }
+        return Streak(current, maxOf(longest, current))
+    }
+
+    companion object {
+        private const val NAME = "pomotroid.db"
+        private const val VERSION = 1
+
+        fun todayString(): String {
+            val c = Calendar.getInstance()
+            return "%04d-%02d-%02d".format(
+                c.get(Calendar.YEAR),
+                c.get(Calendar.MONTH) + 1,
+                c.get(Calendar.DAY_OF_MONTH)
+            )
+        }
+
+        /** "YYYY-MM-DD" → 天数序号，只用于比较差值。 */
+        fun dateToDayNum(s: String): Int? {
+            val parts = s.split("-")
+            if (parts.size != 3) return null
+            val y0 = parts[0].toIntOrNull() ?: return null
+            val m0 = parts[1].toIntOrNull() ?: return null
+            val d = parts[2].toIntOrNull() ?: return null
+            val y = if (m0 <= 2) y0 - 1 else y0
+            val m = if (m0 <= 2) m0 + 12 else m0
+            return y * 365 + y / 4 - y / 100 + y / 400 + (153 * m - 457) / 5 + d
+        }
+    }
+}

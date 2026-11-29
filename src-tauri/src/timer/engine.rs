@@ -614,4 +614,74 @@ mod tests {
             "drift exceeded tolerance: {wall:?} for nominal {nominal:?}"
         );
     }
+
+    /// 回归测试：开始后立刻暂停（elapsed 仍为 0），再点开始必须能恢复。
+    ///
+    /// 曾经的 bug：`toggle()` 用 `elapsed_secs > 0` 判断是否暂停，
+    /// 于是这种情况发出的是 `Start`，而引擎的 Paused 分支只处理 `Resume`，
+    /// `Start` 被静默丢弃 —— 计时器永久卡死，重置后也无法再开始。
+    #[test]
+    fn resume_after_immediate_pause_works() {
+        let (handle, rx) = spawn(5, TICK);
+
+        handle.send(TimerCommand::Start);
+        // 立刻暂停：此时 elapsed_secs 仍为 0
+        handle.send(TimerCommand::Pause);
+
+        let events = drain(&rx);
+        assert!(
+            events.iter().any(|e| matches!(e, TimerEvent::Paused { elapsed_secs: 0 })),
+            "expected Paused at elapsed=0, got {events:?}"
+        );
+
+        // 关键：必须用 Resume 才能从 Paused 恢复
+        handle.send(TimerCommand::Resume);
+        let events = collect_until_complete(&rx, Duration::from_secs(2));
+        assert!(
+            events.iter().any(|e| matches!(e, TimerEvent::Resumed { .. })),
+            "Resume from Paused(elapsed=0) must emit Resumed, got {events:?}"
+        );
+        assert!(
+            matches!(events.last(), Some(TimerEvent::Complete { .. })),
+            "timer must complete after resuming from elapsed=0"
+        );
+    }
+
+    /// 回归测试：Paused 阶段收到 Start 会被丢弃（这是引擎的既定行为），
+    /// 因此上层必须保证暂停后发的是 Resume。此测试锁定该契约，
+    /// 防止将来有人「顺手」让 Paused 也接受 Start 而掩盖上层 bug。
+    #[test]
+    fn start_is_ignored_while_paused() {
+        let (handle, rx) = spawn(5, TICK);
+        handle.send(TimerCommand::Start);
+        handle.send(TimerCommand::Pause);
+        let _ = drain(&rx);
+
+        handle.send(TimerCommand::Start);
+        let events = drain(&rx);
+        assert!(
+            !events.iter().any(|e| matches!(e, TimerEvent::Started { .. })),
+            "Start while Paused must be ignored, got {events:?}"
+        );
+    }
+
+    /// 回归测试：重置后必须能重新开始。
+    #[test]
+    fn start_after_reset_works() {
+        let (handle, rx) = spawn(5, TICK);
+        handle.send(TimerCommand::Start);
+        handle.send(TimerCommand::Reset);
+        let _ = drain(&rx);
+
+        handle.send(TimerCommand::Start);
+        let events = collect_until_complete(&rx, Duration::from_secs(2));
+        assert!(
+            events.iter().any(|e| matches!(e, TimerEvent::Started { .. })),
+            "Start after Reset must emit Started, got {events:?}"
+        );
+        assert!(
+            matches!(events.last(), Some(TimerEvent::Complete { .. })),
+            "timer must complete after restarting from Reset"
+        );
+    }
 }

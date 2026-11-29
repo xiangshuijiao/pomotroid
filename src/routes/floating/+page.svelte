@@ -48,21 +48,22 @@
     dashOffset.set(CIRCUMFERENCE * (1 - progress));
   });
 
+  // 悬浮球只用颜色表达状态，不显示文字：
+  //   专注进行中 → 专注色（实心高饱和）
+  //   休息进行中 → 休息色
+  //   未开始/已暂停 → 灰色（低饱和），一眼区分「没在跑」
+  let isIdle = $derived(!snap.is_running && !snap.is_paused);
   let roundColor = $derived(
-    snap.round_type === 'work'
-      ? 'var(--color-focus-round)'
-      : snap.round_type === 'short-break'
-        ? 'var(--color-short-round)'
-        : 'var(--color-long-round)'
+    isIdle
+      ? 'var(--color-foreground)'
+      : snap.round_type === 'work'
+        ? 'var(--color-focus-round)'
+        : snap.round_type === 'short-break'
+          ? 'var(--color-short-round)'
+          : 'var(--color-long-round)'
   );
-
-  let roundLabel = $derived(
-    snap.round_type === 'work'
-      ? m.round_label_work()
-      : snap.round_type === 'short-break'
-        ? m.round_label_short_break()
-        : m.round_label_long_break()
-  );
+  // 空闲态整体降低不透明度，进一步强化「没在计时」的视觉信号
+  let idleDim = $derived(isIdle ? 0.45 : 1);
 
   let opacity = $derived(Math.min(1, Math.max(0.2, $settings.floating_ball_opacity / 100)));
 
@@ -90,18 +91,31 @@
     await setSetting('floating_ball_enabled', 'false');
   }
 
+  async function handleToggleAot() {
+    await setSetting(
+      'floating_ball_always_on_top',
+      $settings.floating_ball_always_on_top ? 'false' : 'true'
+    );
+  }
+
   // --- 右键菜单（原生菜单，可超出小窗口边界） ---
   async function openMenu(e: MouseEvent) {
     e.preventDefault();
     try {
       await floatingBallContextMenu({
+        start: m.floating_ball_menu_start(),
+        pause: m.floating_ball_menu_pause(),
+        reset: m.floating_ball_menu_reset(),
+        skip: m.floating_ball_menu_skip(),
         open: m.floating_ball_menu_open(),
         settings: m.floating_ball_menu_settings(),
-        reset: m.floating_ball_menu_reset(),
+        toggleAot: m.floating_ball_menu_toggle_aot(),
         hide: m.floating_ball_menu_hide(),
+        isRunning: snap.is_running,
+        alwaysOnTop: $settings.floating_ball_always_on_top,
       });
-    } catch {
-      /* 非 Tauri 环境忽略 */
+    } catch (err) {
+      console.error('[floating] context menu failed', err);
     }
   }
 
@@ -224,9 +238,12 @@
 
     // 原生右键菜单的点击结果
     onFloatingMenu((action) => {
-      if (action === 'open') void handleOpen();
-      else if (action === 'settings') void handleSettings();
+      if (action === 'toggle') void handlePrimary();
       else if (action === 'reset') void handleReset();
+      else if (action === 'skip') void handleSkip();
+      else if (action === 'open') void handleOpen();
+      else if (action === 'settings') void handleSettings();
+      else if (action === 'toggle-aot') void handleToggleAot();
       else if (action === 'hide') void handleHide();
     }).then((fn) => cleanups.push(fn));
 
@@ -241,7 +258,7 @@
 
 <div
   class="ball-root"
-  style="--ball-opacity: {opacity}; --round-color: {roundColor}"
+  style="--ball-opacity: {opacity}; --round-color: {roundColor}; --idle-dim: {idleDim}"
   role="group"
   aria-label={m.floating_ball_label()}
   ondblclick={handleOpen}
@@ -263,7 +280,6 @@
 
   <div class="core">
     <span class="time">{display}</span>
-    <span class="label">{roundLabel}</span>
   </div>
 
   <div class="actions">
@@ -385,6 +401,7 @@
     stroke: var(--round-color);
     stroke-width: 7;
     stroke-linecap: round;
+    opacity: var(--idle-dim, 1);
     filter: drop-shadow(0 0 6px color-mix(in oklch, var(--round-color) 70%, transparent));
   }
 
@@ -414,19 +431,11 @@
 
   .time {
     font-family: 'Mona Sans Mono', monospace;
-    font-size: clamp(0.7rem, 16cqw, 1.6rem);
+    font-size: clamp(0.78rem, 19cqw, 1.85rem);
     font-weight: 400;
     letter-spacing: -0.02em;
     color: var(--color-foreground);
     font-variant-numeric: tabular-nums;
-  }
-
-  .label {
-    font-size: clamp(0.4rem, 4.6cqw, 0.7rem);
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--round-color);
-    opacity: 0.9;
   }
 
   .actions {

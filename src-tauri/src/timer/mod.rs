@@ -47,6 +47,10 @@ pub struct TimerSnapshot {
 struct TimerShared {
     elapsed_secs: u32,
     is_running: bool,
+    /// 引擎是否处于 Paused 阶段。不能用 `elapsed_secs > 0` 推断：
+    /// 开始后立刻暂停时 elapsed 仍为 0，此时必须发 Resume 而不是 Start，
+    /// 否则引擎的 Paused 分支会静默丢弃 Start，计时器永久卡死。
+    is_paused: bool,
     /// 用户从强提醒里要求「立刻开始下一个番茄」；跨过休息段后仍要生效。
     force_work: bool,
 }
@@ -84,6 +88,7 @@ impl TimerController {
         let shared = Arc::new(Mutex::new(TimerShared {
             elapsed_secs: 0,
             is_running: false,
+            is_paused: false,
             force_work: false,
         }));
 
@@ -129,7 +134,9 @@ impl TimerController {
         if s.is_running {
             log::info!("[timer] pause");
             self.engine.send(TimerCommand::Pause);
-        } else if s.elapsed_secs > 0 {
+        } else if s.is_paused {
+            // 必须用引擎的 Paused 阶段判断，而不是 elapsed_secs > 0：
+            // 开始后立刻暂停时 elapsed 仍为 0，此时发 Start 会被引擎丢弃。
             log::info!("[timer] resume");
             self.engine.send(TimerCommand::Resume);
         } else {
@@ -212,7 +219,7 @@ impl TimerController {
             elapsed_secs: shared.elapsed_secs,
             total_secs: seq.current_duration_secs(&settings),
             is_running: shared.is_running,
-            is_paused: !shared.is_running && shared.elapsed_secs > 0,
+            is_paused: shared.is_paused,
             work_round_number: seq.work_round_number,
             work_rounds_total: seq.work_rounds_total,
             session_work_count: seq.session_work_count,
@@ -269,7 +276,11 @@ fn listen_events(
         match event {
             TimerEvent::Started { total_secs } => {
                 log::info!("[timer] started total={total_secs}s");
-                shared.lock().unwrap().is_running = true;
+                {
+                    let mut s = shared.lock().unwrap();
+                    s.is_running = true;
+                    s.is_paused = false;
+                }
                 // 只有真正开始下一个番茄才结束提醒窗口期。
                 // 休息自动开始时也走这个事件，若在这里无条件结束提醒，
                 // 「结束后每 N 分钟强提醒」会在休息开始那一刻就被取消。
@@ -292,6 +303,7 @@ fn listen_events(
                     let mut s = shared.lock().unwrap();
                     s.elapsed_secs = elapsed_secs;
                     s.is_running = true;
+                    s.is_paused = false;
                 }
                 let _ = app.emit(
                     "timer:tick",
@@ -360,6 +372,7 @@ fn listen_events(
                     let mut s = shared.lock().unwrap();
                     s.elapsed_secs = 0;
                     s.is_running = false;
+                    s.is_paused = false;
                 }
 
                 // Arm the next round's duration without risking a late
@@ -454,7 +467,12 @@ fn listen_events(
 
             TimerEvent::Paused { elapsed_secs } => {
                 log::info!("[timer] paused elapsed={elapsed_secs}s");
-                shared.lock().unwrap().is_running = false;
+                {
+                    let mut s = shared.lock().unwrap();
+                    s.is_running = false;
+                    s.is_paused = true;
+                    s.elapsed_secs = elapsed_secs;
+                }
                 let _ = app.emit("timer:paused", serde_json::json!({ "elapsed_secs": elapsed_secs }));
                 if let Some(ws) = app.try_state::<Arc<WsState>>() {
                     websocket::broadcast_paused(&ws, elapsed_secs);
@@ -474,7 +492,11 @@ fn listen_events(
 
             TimerEvent::Resumed { elapsed_secs } => {
                 log::info!("[timer] resumed elapsed={elapsed_secs}s");
-                shared.lock().unwrap().is_running = true;
+                {
+                    let mut s = shared.lock().unwrap();
+                    s.is_running = true;
+                    s.is_paused = false;
+                }
                 let _ = app.emit("timer:resumed", serde_json::json!({ "elapsed_secs": elapsed_secs }));
                 if let Some(ws) = app.try_state::<Arc<WsState>>() {
                     websocket::broadcast_resumed(&ws, elapsed_secs);
@@ -504,6 +526,7 @@ fn listen_events(
                     let mut s = shared.lock().unwrap();
                     s.elapsed_secs = 0;
                     s.is_running = false;
+                    s.is_paused = false;
                     s.force_work = false;
                 }
                 let snapshot = build_snapshot(&sequence, &settings, &shared);
@@ -533,7 +556,12 @@ fn listen_events(
 
             TimerEvent::Suspended { elapsed_secs } => {
                 log::info!("[timer] suspended by system elapsed={elapsed_secs}s");
-                shared.lock().unwrap().is_running = false;
+                {
+                    let mut s = shared.lock().unwrap();
+                    s.is_running = false;
+                    s.is_paused = true;
+                    s.elapsed_secs = elapsed_secs;
+                }
                 let _ = app.emit(
                     "timer:suspended",
                     serde_json::json!({ "elapsed_secs": elapsed_secs }),
@@ -568,7 +596,7 @@ fn build_snapshot(
         elapsed_secs: sh.elapsed_secs,
         total_secs: seq.current_duration_secs(&s),
         is_running: sh.is_running,
-        is_paused: !sh.is_running && sh.elapsed_secs > 0,
+        is_paused: sh.is_paused,
         work_round_number: seq.work_round_number,
         work_rounds_total: seq.work_rounds_total,
         session_work_count: seq.session_work_count,

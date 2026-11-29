@@ -73,7 +73,11 @@ pub fn settings_get(db: State<'_, DbState>) -> Result<Settings, String> {
 ///
 /// `key` must be one of the DB column names (see `settings::defaults::DEFAULTS`).
 /// `value` is always a string; the loader converts it to the appropriate type.
-#[tauri::command]
+///
+/// 必须是 async：同步命令在主线程执行，而开启悬浮球时 `floating::sync` 会调用
+/// `WebviewWindowBuilder::build()`，它需要主线程消息循环才能完成窗口创建。
+/// 在主线程里阻塞等待主线程 = 死锁（表现为点开关后整个软件卡死）。
+#[tauri::command(async)]
 pub fn settings_set(
     key: String,
     value: String,
@@ -125,7 +129,6 @@ pub fn settings_set(
         let in_background = crate::floating::main_in_background(&app);
         crate::floating::sync(&app, &new_settings, in_background);
     }
-
     // Broadcast an updated snapshot so the frontend immediately reflects any
     // changed settings (round count, durations, etc.) regardless of timer
     // state.  The timer:reset handler only calls timerState.set(), so emitting
@@ -427,21 +430,115 @@ pub fn floating_ball_focus_main(app: AppHandle) {
 #[tauri::command]
 pub fn floating_ball_context_menu(
     app: AppHandle,
+    start: String,
+    pause: String,
+    reset: String,
+    skip: String,
     open: String,
     settings: String,
-    reset: String,
+    toggle_aot: String,
     hide: String,
+    is_running: bool,
+    always_on_top: bool,
 ) -> Result<(), String> {
     crate::floating::show_context_menu(
         &app,
         crate::floating::MenuLabels {
+            start,
+            pause,
+            reset,
+            skip,
             open,
             settings,
-            reset,
+            toggle_aot,
             hide,
         },
+        is_running,
+        always_on_top,
     )
     .map_err(|e| e.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// CMD-08 — GitHub sync（云同步）
+// ---------------------------------------------------------------------------
+
+/// 读取同步配置。Token 只返回是否已设置，不回传明文。
+#[tauri::command]
+pub fn sync_get_config(db: State<'_, DbState>) -> Result<serde_json::Value, String> {
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    let get = |k: &str| -> String {
+        conn.query_row("SELECT value FROM settings WHERE key = ?1", [k], |r| r.get(0))
+            .unwrap_or_default()
+    };
+    let token = get("sync_token");
+    Ok(serde_json::json!({
+        "repo": get("sync_repo"),
+        "branch": if get("sync_branch").is_empty() { "main".to_string() } else { get("sync_branch") },
+        "enabled": get("sync_enabled") == "true",
+        "interval_mins": get("sync_interval_mins").parse::<u32>().unwrap_or(30),
+        "has_token": !token.is_empty(),
+    }))
+}
+
+/// 保存同步配置。`token` 为空字符串时保留原有 Token（便于只改仓库）。
+#[tauri::command]
+pub fn sync_set_config(
+    db: State<'_, DbState>,
+    repo: String,
+    branch: String,
+    token: String,
+    enabled: bool,
+    interval_mins: u32,
+) -> Result<(), String> {
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    settings::save_setting(&conn, "sync_repo", &repo).map_err(|e| e.to_string())?;
+    settings::save_setting(&conn, "sync_branch", &branch).map_err(|e| e.to_string())?;
+    if !token.is_empty() {
+        settings::save_setting(&conn, "sync_token", &token).map_err(|e| e.to_string())?;
+    }
+    settings::save_setting(&conn, "sync_enabled", if enabled { "true" } else { "false" })
+        .map_err(|e| e.to_string())?;
+    settings::save_setting(&conn, "sync_interval_mins", &interval_mins.to_string())
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn load_sync_config(db: &DbState) -> Result<crate::sync::SyncConfig, String> {
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    let get = |k: &str| -> String {
+        conn.query_row("SELECT value FROM settings WHERE key = ?1", [k], |r| r.get(0))
+            .unwrap_or_default()
+    };
+    let branch = get("sync_branch");
+    Ok(crate::sync::SyncConfig {
+        token: get("sync_token"),
+        repo: get("sync_repo"),
+        branch: if branch.is_empty() { "main".to_string() } else { branch },
+        enabled: get("sync_enabled") == "true",
+        interval_mins: get("sync_interval_mins").parse().unwrap_or(30),
+    })
+}
+
+/// 双向同步：拉取远端合并到本地，再把并集推回远端。
+#[tauri::command]
+pub async fn sync_now(db: State<'_, DbState>) -> Result<crate::sync::SyncResult, String> {
+    let cfg = load_sync_config(&db)?;
+    crate::sync::sync_now(db.inner().clone(), cfg).await
+}
+
+/// 只拉取远端。
+#[tauri::command]
+pub async fn sync_pull(db: State<'_, DbState>) -> Result<crate::sync::SyncResult, String> {
+    let cfg = load_sync_config(&db)?;
+    crate::sync::pull_only(db.inner().clone(), cfg).await
+}
+
+/// 只推送本地。
+#[tauri::command]
+pub async fn sync_push(db: State<'_, DbState>) -> Result<crate::sync::SyncResult, String> {
+    let cfg = load_sync_config(&db)?;
+    crate::sync::push_only(db.inner().clone(), cfg).await
 }
 
 // ---------------------------------------------------------------------------

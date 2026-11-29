@@ -154,5 +154,9 @@
   "floating_ball_menu_open": "Hauptfenster öffnen",
   "floating_ball_menu_settings": "Einstellungen",
   "floating_ball_menu_reset": "Timer zurücksetzen",
-  "floating_ball_menu_hide": "Ball ausblenden"
+  "floating_ball_menu_hide": "Ball ausblenden",
+  "floating_ball_menu_start": "Fokus starten",
+  "floating_ball_menu_pause": "Pausieren",
+  "floating_ball_menu_skip": "Runde überspringen",
+  "floating_ball_menu_toggle_aot": "Immer im Vordergrund umschalten"
 }

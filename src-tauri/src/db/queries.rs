@@ -37,6 +37,25 @@ pub fn complete_session(
     Ok(())
 }
 
+/// 云同步专用：按远端记录的原样插入（保留原始 started_at 与 completed）。
+///
+/// 与 `insert_session` 的区别是不使用「当前时间」，因为同步过来的记录
+/// 必须保持它原本发生的时间，否则热力图会全部堆到今天。
+pub fn insert_session_full(
+    conn: &Connection,
+    started_at: i64,
+    round_type: String,
+    duration_secs: i64,
+    completed: bool,
+) -> Result<i64> {
+    conn.execute(
+        "INSERT INTO sessions (started_at, ended_at, round_type, duration_secs, completed)
+         VALUES (?1, ?1, ?2, ?3, ?4)",
+        params![started_at, round_type, duration_secs, completed as i64],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
 // ---------------------------------------------------------------------------
 // Stats queries
 // ---------------------------------------------------------------------------

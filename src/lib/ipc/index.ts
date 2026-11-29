@@ -65,17 +65,57 @@ export const floatingBallFocusMain = () => invoke<void>('floating_ball_focus_mai
 
 /** 悬浮球右键菜单（原生菜单，可超出小窗口边界）。 */
 export const floatingBallContextMenu = (labels: {
+  start: string;
+  pause: string;
+  reset: string;
+  skip: string;
   open: string;
   settings: string;
-  reset: string;
+  toggleAot: string;
   hide: string;
+  isRunning: boolean;
+  alwaysOnTop: boolean;
 }) => invoke<void>('floating_ball_context_menu', labels);
 
 /** 原生右键菜单点击结果。 */
 export const onFloatingMenu = (
-  cb: (action: 'open' | 'settings' | 'reset' | 'hide') => void
+  cb: (action: 'toggle' | 'reset' | 'skip' | 'open' | 'settings' | 'toggle-aot' | 'hide') => void
 ): Promise<UnlistenFn> =>
-  listen<'open' | 'settings' | 'reset' | 'hide'>('floating:menu', (e) => cb(e.payload));
+  listen<'toggle' | 'reset' | 'skip' | 'open' | 'settings' | 'toggle-aot' | 'hide'>(
+    'floating:menu',
+    (e) => cb(e.payload)
+  );
+
+// --- GitHub sync（云同步） ---
+
+export interface SyncConfigView {
+  repo: string;
+  branch: string;
+  enabled: boolean;
+  interval_mins: number;
+  has_token: boolean;
+}
+
+export interface SyncResult {
+  pushed: number;
+  pulled: number;
+  merged: number;
+  message: string;
+}
+
+export const syncGetConfig = () => invoke<SyncConfigView>('sync_get_config');
+
+export const syncSetConfig = (args: {
+  repo: string;
+  branch: string;
+  token: string;
+  enabled: boolean;
+  intervalMins: number;
+}) => invoke<void>('sync_set_config', args);
+
+export const syncNow = () => invoke<SyncResult>('sync_now');
+export const syncPull = () => invoke<SyncResult>('sync_pull');
+export const syncPush = () => invoke<SyncResult>('sync_push');
 
 // --- Audio commands ---
 

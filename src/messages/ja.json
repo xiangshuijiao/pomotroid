@@ -154,5 +154,9 @@
   "floating_ball_menu_open": "メインウィンドウを開く",
   "floating_ball_menu_settings": "設定",
   "floating_ball_menu_reset": "タイマーをリセット",
-  "floating_ball_menu_hide": "ボールを隠す"
+  "floating_ball_menu_hide": "ボールを隠す",
+  "floating_ball_menu_start": "集中を開始",
+  "floating_ball_menu_pause": "一時停止",
+  "floating_ball_menu_skip": "ラウンドをスキップ",
+  "floating_ball_menu_toggle_aot": "常に最前面を切り替え"
 }

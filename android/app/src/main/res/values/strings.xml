@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Pomotroid</string>
+    <string name="notification_channel_timer">计时器</string>
+    <string name="notification_channel_reminder">番茄结束提醒</string>
+    <string name="notification_channel_floating">悬浮球</string>
+</resources>

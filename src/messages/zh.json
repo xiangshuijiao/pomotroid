@@ -190,5 +190,9 @@
   "floating_ball_menu_open": "打开主窗口",
   "floating_ball_menu_settings": "设置",
   "floating_ball_menu_reset": "重置计时",
-  "floating_ball_menu_hide": "隐藏悬浮球"
+  "floating_ball_menu_hide": "隐藏悬浮球",
+  "floating_ball_menu_start": "开始专注",
+  "floating_ball_menu_pause": "暂停计时",
+  "floating_ball_menu_skip": "跳过本轮",
+  "floating_ball_menu_toggle_aot": "切换置顶"
 }

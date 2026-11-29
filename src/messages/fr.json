@@ -154,5 +154,9 @@
   "floating_ball_menu_open": "Ouvrir la fenêtre principale",
   "floating_ball_menu_settings": "Paramètres",
   "floating_ball_menu_reset": "Réinitialiser le minuteur",
-  "floating_ball_menu_hide": "Masquer la boule"
+  "floating_ball_menu_hide": "Masquer la boule",
+  "floating_ball_menu_start": "Démarrer la concentration",
+  "floating_ball_menu_pause": "Mettre en pause",
+  "floating_ball_menu_skip": "Passer le tour",
+  "floating_ball_menu_toggle_aot": "Basculer toujours au premier plan"
 }

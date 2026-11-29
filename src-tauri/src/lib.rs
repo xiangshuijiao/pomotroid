@@ -6,6 +6,7 @@ pub mod notifications;
 pub mod reminder;
 pub mod settings;
 pub mod shortcuts;
+pub mod sync;
 pub mod themes;
 pub mod timer;
 pub mod tray;
@@ -33,6 +34,7 @@ use commands::{
     shortcuts_reload,
     sessions_clear,
     stats_get_detailed, stats_get_heatmap,
+    sync_get_config, sync_set_config, sync_now, sync_pull, sync_push,
     themes_list,
     timer_get_state, timer_reset, timer_restart_round, timer_skip, timer_toggle,
     window_set_visibility,
@@ -416,6 +418,12 @@ pub fn run() {
             // Stats
             stats_get_detailed,
             stats_get_heatmap,
+            // GitHub sync
+            sync_get_config,
+            sync_set_config,
+            sync_now,
+            sync_pull,
+            sync_push,
             // Window
             window_set_visibility,
             // Shortcuts

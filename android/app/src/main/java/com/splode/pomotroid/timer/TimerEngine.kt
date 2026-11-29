@@ -1,0 +1,266 @@
+package com.splode.pomotroid.timer
+
+import android.content.Context
+import com.splode.pomotroid.data.Db
+import com.splode.pomotroid.settings.Settings
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * 计时器引擎。
+ *
+ * 用「开始时刻 + 累计暂停时长」推导已过秒数，而不是每秒自增，
+ * 这样即使 tick 被系统延迟或进程短暂挂起，进度也不会漂移。
+ */
+class TimerEngine(
+    private val context: Context,
+    private val scope: CoroutineScope,
+    private val db: Db,
+) {
+    private val _state = MutableStateFlow(TimerState())
+    val state: StateFlow<TimerState> = _state.asStateFlow()
+
+    private var settings: Settings = Settings()
+    private var tickJob: Job? = null
+
+    /** 本轮开始计时时的 SystemClock.elapsedRealtime()（毫秒）。 */
+    private var runStartedAtMs: Long = 0
+    /** 本轮之前累计的已过秒数（暂停时保存）。 */
+    private var baseElapsedSecs: Int = 0
+    /** 累计暂停时长（毫秒），用于从 elapsedRealtime 差值中扣除。 */
+    private var pausedAccumMs: Long = 0
+    private var pauseStartedAtMs: Long = 0
+
+    private val completing = AtomicBoolean(false)
+
+    /** 一轮自然结束时的回调（由 Service 注入，用于触发强提醒）。 */
+    var onRoundCompleted: ((finished: RoundType, next: RoundType) -> Unit)? = null
+
+    fun updateSettings(s: Settings) {
+        val prev = settings
+        settings = s
+        // 未开始计时时，时长变化立即反映到当前轮
+        val st = _state.value
+        if (!st.isRunning && !st.isPaused && st.elapsedSecs == 0) {
+            val total = Sequence.durationFor(st.roundType, s)
+            if (total != st.totalSecs) _state.value = st.copy(totalSecs = total)
+        } else if (prev.timeWorkSecs != s.timeWorkSecs ||
+            prev.timeShortBreakSecs != s.timeShortBreakSecs ||
+            prev.timeLongBreakSecs != s.timeLongBreakSecs
+        ) {
+            // 运行中只更新总时长，不打断当前进度
+            val total = Sequence.durationFor(st.roundType, s)
+            if (total != st.totalSecs) _state.value = st.copy(totalSecs = total)
+        }
+    }
+
+    /** 初始化到第一轮工作段（不自动开始）。 */
+    fun initIdle() {
+        val st = _state.value
+        if (st.isRunning || st.isPaused) return
+        val total = Sequence.durationFor(st.roundType, settings)
+        _state.value = st.copy(totalSecs = total, elapsedSecs = 0)
+    }
+
+    fun toggle() {
+        val st = _state.value
+        when {
+            st.isRunning -> pause()
+            st.isPaused -> resume()
+            else -> start()
+        }
+    }
+
+    /** 开始当前轮（若尚未开始则先落库）。 */
+    fun start() {
+        val st = _state.value
+        if (st.isRunning) return
+
+        var sessionId = st.sessionId
+        var startedAt = st.startedAtEpoch
+        if (sessionId < 0) {
+            startedAt = System.currentTimeMillis() / 1000
+            sessionId = db.insertSession(startedAt, st.roundType.key, st.totalSecs)
+        }
+
+        runStartedAtMs = android.os.SystemClock.elapsedRealtime()
+        pausedAccumMs = 0
+        pauseStartedAtMs = 0
+        baseElapsedSecs = st.elapsedSecs
+
+        _state.value = st.copy(
+            isRunning = true,
+            isPaused = false,
+            sessionId = sessionId,
+            startedAtEpoch = startedAt,
+        )
+        startTicking()
+    }
+
+    fun pause() {
+        val st = _state.value
+        if (!st.isRunning) return
+        val elapsed = computeElapsed()
+        stopTicking()
+        baseElapsedSecs = elapsed
+        _state.value = st.copy(elapsedSecs = elapsed, isRunning = false, isPaused = true)
+    }
+
+    fun resume() {
+        val st = _state.value
+        if (!st.isPaused) return
+        runStartedAtMs = android.os.SystemClock.elapsedRealtime()
+        pausedAccumMs = 0
+        pauseStartedAtMs = 0
+        baseElapsedSecs = st.elapsedSecs
+        _state.value = st.copy(isRunning = true, isPaused = false)
+        startTicking()
+    }
+
+    /** 重置当前轮：丢弃未完成记录，回到本轮起点。 */
+    fun reset() {
+        stopTicking()
+        val st = _state.value
+        if (st.sessionId >= 0) db.deleteSession(st.sessionId)
+        val total = Sequence.durationFor(st.roundType, settings)
+        _state.value = st.copy(
+            elapsedSecs = 0,
+            totalSecs = total,
+            isRunning = false,
+            isPaused = false,
+            sessionId = -1,
+            startedAtEpoch = 0,
+        )
+        baseElapsedSecs = 0
+    }
+
+    /** 跳过当前轮：不计入统计，直接进入下一轮。 */
+    fun skip() {
+        stopTicking()
+        val st = _state.value
+        if (st.sessionId >= 0) db.deleteSession(st.sessionId)
+        val next = Sequence.next(st.roundType, st.roundIndex, settings)
+        val nextIndex = Sequence.nextRoundIndex(st.roundType, st.roundIndex)
+        val total = Sequence.durationFor(next, settings)
+        _state.value = TimerState(
+            roundType = next,
+            totalSecs = total,
+            elapsedSecs = 0,
+            isRunning = false,
+            isPaused = false,
+            roundIndex = nextIndex,
+            sessionId = -1,
+            startedAtEpoch = 0,
+        )
+        baseElapsedSecs = 0
+    }
+
+    /**
+     * 从提醒里直接开始下一个番茄。
+     *
+     * 与桌面版一致：休息可以自动开始，但工作段必须由用户显式触发，
+     * 这里就是那个显式触发入口。
+     */
+    fun forceStartWork() {
+        stopTicking()
+        val st = _state.value
+        if (st.sessionId >= 0) db.deleteSession(st.sessionId)
+        val total = Sequence.durationFor(RoundType.WORK, settings)
+        _state.value = TimerState(
+            roundType = RoundType.WORK,
+            totalSecs = total,
+            elapsedSecs = 0,
+            isRunning = false,
+            isPaused = false,
+            roundIndex = st.roundIndex,
+            sessionId = -1,
+            startedAtEpoch = 0,
+        )
+        baseElapsedSecs = 0
+        start()
+    }
+
+    /** 进程重建后恢复运行中的计时（Service 重启时调用）。 */
+    fun restoreIfRunning() {
+        val st = _state.value
+        if (st.isRunning) startTicking()
+    }
+
+    // ---------------------------------------------------------------------
+
+    private fun computeElapsed(): Int {
+        val st = _state.value
+        if (!st.isRunning) return st.elapsedSecs
+        val now = android.os.SystemClock.elapsedRealtime()
+        val deltaMs = (now - runStartedAtMs - pausedAccumMs).coerceAtLeast(0)
+        return (baseElapsedSecs + deltaMs / 1000).toInt()
+    }
+
+    private fun startTicking() {
+        tickJob?.cancel()
+        tickJob = scope.launch {
+            while (true) {
+                delay(250)
+                val st = _state.value
+                if (!st.isRunning) break
+                val elapsed = computeElapsed()
+                if (elapsed >= st.totalSecs) {
+                    _state.value = st.copy(elapsedSecs = st.totalSecs)
+                    completeRound()
+                    break
+                }
+                if (elapsed != st.elapsedSecs) {
+                    _state.value = st.copy(elapsedSecs = elapsed)
+                }
+            }
+        }
+    }
+
+    private fun stopTicking() {
+        tickJob?.cancel()
+        tickJob = null
+    }
+
+    private fun completeRound() {
+        if (!completing.compareAndSet(false, true)) return
+        try {
+            stopTicking()
+            val st = _state.value
+            if (st.sessionId >= 0) {
+                db.completeSession(st.sessionId, System.currentTimeMillis() / 1000)
+            }
+
+            val finished = st.roundType
+            val next = Sequence.next(finished, st.roundIndex, settings)
+            val nextIndex = Sequence.nextRoundIndex(finished, st.roundIndex)
+            val total = Sequence.durationFor(next, settings)
+
+            _state.value = TimerState(
+                roundType = next,
+                totalSecs = total,
+                elapsedSecs = 0,
+                isRunning = false,
+                isPaused = false,
+                roundIndex = nextIndex,
+                sessionId = -1,
+                startedAtEpoch = 0,
+            )
+            baseElapsedSecs = 0
+
+            onRoundCompleted?.invoke(finished, next)
+
+            // 休息可以自动开始；工作段永远等用户手动点。
+            if (finished == RoundType.WORK && next != RoundType.WORK && settings.autoStartBreak) {
+                start()
+            }
+        } finally {
+            completing.set(false)
+        }
+    }
+}

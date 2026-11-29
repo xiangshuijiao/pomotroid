@@ -1,0 +1,42 @@
+package com.splode.pomotroid.reminder
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import com.splode.pomotroid.PomotroidApp
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+
+/**
+ * 定时提醒的接收器：闹钟到点后弹出全屏提醒，并排好下一次。
+ *
+ * 只要用户还没手动开始下一个番茄，提醒就会一直循环下去。
+ */
+class ReminderReceiver : BroadcastReceiver() {
+
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != ReminderScheduler.ACTION_REMINDER) return
+
+        val app = context.applicationContext as? PomotroidApp ?: return
+        val settings = runBlocking { app.settingsStore.flow.first() }
+        if (!settings.reminderEnabled) return
+
+        // 用户已经开始下一轮了，提醒窗口期结束
+        if (app.timerEngine.state.value.isRunning) {
+            ReminderScheduler.cancel(context)
+            return
+        }
+
+        val popupCount = intent.getIntExtra(ReminderScheduler.EXTRA_POPUP_COUNT, 2)
+        val workEndedAt = intent.getLongExtra(ReminderScheduler.EXTRA_WORK_ENDED_AT, System.currentTimeMillis())
+
+        ReminderScheduler.fire(
+            context = context,
+            settings = settings,
+            strong = true,
+            popupCount = popupCount,
+            workEndedAt = workEndedAt,
+        )
+        ReminderScheduler.scheduleNext(context, settings, popupCount + 1, workEndedAt)
+    }
+}
