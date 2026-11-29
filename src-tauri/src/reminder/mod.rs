@@ -45,6 +45,7 @@ pub struct ReminderSnapshot {
 // 内部状态
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
 struct SavedWindow {
     fullscreen: bool,
     maximized: bool,
@@ -246,6 +247,9 @@ fn schedule_next_popup(app: AppHandle, generation: u64) {
 }
 
 /// 用户点「稍后」：收起遮罩并还原窗口，但提醒窗口期继续，下一次定时仍会弹出。
+///
+/// 注意：这里只 `clone` 保存的窗口状态，不能 `take` —— 否则后续 `end()`
+/// 拿不到快照，主窗口会一直停留在全屏/置顶状态。
 pub fn dismiss(app: &AppHandle) {
     let Some(state) = app.try_state::<ReminderState>() else {
         return;
@@ -256,7 +260,7 @@ pub fn dismiss(app: &AppHandle) {
             return;
         };
         active.visible = false;
-        active.saved_window.take()
+        active.saved_window.clone()
     };
     restore_window(app, saved);
     let _ = app.emit("reminder:hide", ());
