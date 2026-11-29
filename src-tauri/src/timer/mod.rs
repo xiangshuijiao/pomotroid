@@ -357,6 +357,10 @@ fn listen_events(
                     if let Ok(conn) = db.lock() {
                         let _ = queries::complete_session(&conn, session_id, !was_skipped);
                     }
+                    // 一轮结束意味着数据有更新，触发云同步（未启用时内部直接返回）
+                    if let Some(state) = app.try_state::<DbState>() {
+                        crate::commands::trigger_sync_after_write(state.inner().clone());
+                    }
                 }
 
                 // Advance sequence.

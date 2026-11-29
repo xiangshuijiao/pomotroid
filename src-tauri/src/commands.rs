@@ -460,10 +460,10 @@ pub fn floating_ball_context_menu(
 }
 
 // ---------------------------------------------------------------------------
-// CMD-08 — GitHub sync（云同步）
+// CMD-08 — 阿里云 OSS 云同步
 // ---------------------------------------------------------------------------
 
-/// 读取同步配置。Token 只返回是否已设置，不回传明文。
+/// 读取同步配置。AccessKey Secret 只返回是否已设置，不回传明文。
 #[tauri::command]
 pub fn sync_get_config(db: State<'_, DbState>) -> Result<serde_json::Value, String> {
     let conn = db.lock().map_err(|e| e.to_string())?;
@@ -471,32 +471,37 @@ pub fn sync_get_config(db: State<'_, DbState>) -> Result<serde_json::Value, Stri
         conn.query_row("SELECT value FROM settings WHERE key = ?1", [k], |r| r.get(0))
             .unwrap_or_default()
     };
-    let token = get("sync_token");
+    let secret = get("sync_access_key_secret");
     Ok(serde_json::json!({
-        "repo": get("sync_repo"),
-        "branch": if get("sync_branch").is_empty() { "main".to_string() } else { get("sync_branch") },
+        "access_key_id": get("sync_access_key_id"),
+        "bucket": get("sync_bucket"),
+        "endpoint": get("sync_endpoint"),
         "enabled": get("sync_enabled") == "true",
-        "interval_mins": get("sync_interval_mins").parse::<u32>().unwrap_or(30),
-        "has_token": !token.is_empty(),
+        "interval_mins": get("sync_interval_mins").parse::<u32>().unwrap_or(10),
+        "has_secret": !secret.is_empty(),
     }))
 }
 
-/// 保存同步配置。`token` 为空字符串时保留原有 Token（便于只改仓库）。
+/// 保存同步配置。`access_key_secret` 为空字符串时保留原有密钥（便于只改其他项）。
 #[tauri::command]
 pub fn sync_set_config(
     db: State<'_, DbState>,
-    repo: String,
-    branch: String,
-    token: String,
+    access_key_id: String,
+    access_key_secret: String,
+    bucket: String,
+    endpoint: String,
     enabled: bool,
     interval_mins: u32,
 ) -> Result<(), String> {
     let conn = db.lock().map_err(|e| e.to_string())?;
-    settings::save_setting(&conn, "sync_repo", &repo).map_err(|e| e.to_string())?;
-    settings::save_setting(&conn, "sync_branch", &branch).map_err(|e| e.to_string())?;
-    if !token.is_empty() {
-        settings::save_setting(&conn, "sync_token", &token).map_err(|e| e.to_string())?;
+    settings::save_setting(&conn, "sync_access_key_id", &access_key_id)
+        .map_err(|e| e.to_string())?;
+    if !access_key_secret.is_empty() {
+        settings::save_setting(&conn, "sync_access_key_secret", &access_key_secret)
+            .map_err(|e| e.to_string())?;
     }
+    settings::save_setting(&conn, "sync_bucket", &bucket).map_err(|e| e.to_string())?;
+    settings::save_setting(&conn, "sync_endpoint", &endpoint).map_err(|e| e.to_string())?;
     settings::save_setting(&conn, "sync_enabled", if enabled { "true" } else { "false" })
         .map_err(|e| e.to_string())?;
     settings::save_setting(&conn, "sync_interval_mins", &interval_mins.to_string())
@@ -510,13 +515,13 @@ fn load_sync_config(db: &DbState) -> Result<crate::sync::SyncConfig, String> {
         conn.query_row("SELECT value FROM settings WHERE key = ?1", [k], |r| r.get(0))
             .unwrap_or_default()
     };
-    let branch = get("sync_branch");
     Ok(crate::sync::SyncConfig {
-        token: get("sync_token"),
-        repo: get("sync_repo"),
-        branch: if branch.is_empty() { "main".to_string() } else { branch },
+        access_key_id: get("sync_access_key_id"),
+        access_key_secret: get("sync_access_key_secret"),
+        bucket: get("sync_bucket"),
+        endpoint: get("sync_endpoint"),
         enabled: get("sync_enabled") == "true",
-        interval_mins: get("sync_interval_mins").parse().unwrap_or(30),
+        interval_mins: get("sync_interval_mins").parse().unwrap_or(10),
     })
 }
 
@@ -539,6 +544,42 @@ pub async fn sync_pull(db: State<'_, DbState>) -> Result<crate::sync::SyncResult
 pub async fn sync_push(db: State<'_, DbState>) -> Result<crate::sync::SyncResult, String> {
     let cfg = load_sync_config(&db)?;
     crate::sync::push_only(db.inner().clone(), cfg).await
+}
+
+/// 数据变更后触发同步（由计时器写入路径调用，失败静默）。
+pub fn trigger_sync_after_write(db: DbState) {
+    let cfg = match load_sync_config(&db) {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    if !cfg.enabled || !cfg.is_configured() {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        // 写入后同步同样先判断是否有变化，避免无谓的流量
+        match crate::sync::sync_if_changed(db, cfg).await {
+            Ok(Some(r)) => log::debug!("[sync] 写入后同步: {}", r.message),
+            Ok(None) => {}
+            Err(e) => log::warn!("[sync] 写入后同步失败: {e}"),
+        }
+    });
+}
+
+/// 轮询一次：只在数据有变化时才真正同步。
+///
+/// 返回下一次轮询的间隔（分钟）；未启用同步时返回 `None`。
+pub async fn sync_poll_once(db: DbState) -> Result<Option<u32>, String> {
+    let cfg = load_sync_config(&db)?;
+    if !cfg.enabled || !cfg.is_configured() {
+        return Ok(None);
+    }
+    let interval = cfg.interval_mins.max(1);
+    match crate::sync::sync_if_changed(db, cfg).await {
+        Ok(Some(r)) => log::debug!("[sync] 轮询同步: {}", r.message),
+        Ok(None) => log::debug!("[sync] 轮询：无变化，跳过"),
+        Err(e) => log::warn!("[sync] 轮询失败: {e}"),
+    }
+    Ok(Some(interval))
 }
 
 // ---------------------------------------------------------------------------

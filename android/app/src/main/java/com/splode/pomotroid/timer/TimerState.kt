@@ -24,6 +24,11 @@ data class TimerState(
     val isPaused: Boolean = false,
     /** 当前是第几个番茄（1-based），用于决定何时进入长休息。 */
     val roundIndex: Int = 1,
+    /**
+     * 今天已真实完成的番茄数（来自数据库，跳过/重置不计入）。
+     * 界面只展示这个值，避免与历史统计不一致。
+     */
+    val completedToday: Int = 0,
     /** 本轮在数据库中的行 id，用于结束时标记完成。 */
     val sessionId: Long = -1,
     /** 本轮开始时的 Unix 秒，用于写入 sessions.started_at。 */

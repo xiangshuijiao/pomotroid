@@ -27,10 +27,35 @@ object ReminderScheduler {
 
     private const val REQ_REPEAT = 1001
 
+    /** 提醒窗口期是否开启（工作段结束后、用户开始下一个番茄之前）。 */
+    private const val PREFS = "reminder_state"
+    private const val KEY_ACTIVE = "active"
+    private const val KEY_WORK_ENDED_AT = "work_ended_at"
+    private const val KEY_POPUP_COUNT = "popup_count"
+
+    private fun prefs(context: Context) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    /** 提醒窗口期是否仍然有效。 */
+    fun isActive(context: Context): Boolean = prefs(context).getBoolean(KEY_ACTIVE, false)
+
+    private fun setActive(context: Context, active: Boolean, workEndedAt: Long = 0, popupCount: Int = 0) {
+        prefs(context).edit()
+            .putBoolean(KEY_ACTIVE, active)
+            .putLong(KEY_WORK_ENDED_AT, workEndedAt)
+            .putInt(KEY_POPUP_COUNT, popupCount)
+            .apply()
+    }
+
+    fun workEndedAt(context: Context): Long = prefs(context).getLong(KEY_WORK_ENDED_AT, 0)
+
+    fun popupCount(context: Context): Int = prefs(context).getInt(KEY_POPUP_COUNT, 0)
+
     /** 工作段结束：立即弹一次，并排好下一次。 */
     fun onWorkCompleted(context: Context, settings: Settings) {
         if (!settings.reminderEnabled) return
         val now = System.currentTimeMillis()
+        setActive(context, true, now, 1)
         fire(context, settings, strong = settings.reminderInitialStrong, popupCount = 1, workEndedAt = now)
         scheduleNext(context, settings, popupCount = 2, workEndedAt = now)
     }
@@ -54,8 +79,9 @@ object ReminderScheduler {
         }
     }
 
-    /** 用户开始/重置下一轮：取消所有待触发的提醒。 */
+    /** 用户开始/重置下一轮：取消所有待触发的提醒，并关闭提醒窗口期。 */
     fun cancel(context: Context) {
+        setActive(context, false)
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         am.cancel(pendingIntent(context, strong = true, popupCount = 0, workEndedAt = 0))
     }

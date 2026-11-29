@@ -28,6 +28,9 @@ import com.splode.pomotroid.ui.theme.themeColors
 /**
  * 环形进度 + 剩余时间。与桌面版 TimerDial 视觉一致：
  * 底环 + 进度弧 + 发光效果。
+ *
+ * 字号按 [size] 自适应，因此同一个组件既能用于主界面大环，
+ * 也能用于悬浮球小环而不会被裁切。
  */
 @Composable
 fun TimerRing(
@@ -45,6 +48,10 @@ fun TimerRing(
         animationSpec = tween(600),
         label = "progress",
     )
+
+    // 时间字号约为直径的 20%，标签约为 5%，保证任何尺寸下都不溢出
+    val timeFontSize = (size.value * 0.20f).coerceIn(9f, 52f).sp
+    val labelFontSize = (size.value * 0.05f).coerceIn(6f, 13f).sp
 
     Box(modifier = modifier.size(size), contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -83,17 +90,21 @@ fun TimerRing(
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 text = timeText,
-                fontSize = 52.sp,
+                fontSize = timeFontSize,
                 fontWeight = FontWeight.Light,
                 fontFamily = FontFamily.Monospace,
                 color = c.foreground,
+                maxLines = 1,
             )
-            Text(
-                text = label,
-                fontSize = 13.sp,
-                letterSpacing = 2.sp,
-                color = accent,
-            )
+            if (label.isNotEmpty()) {
+                Text(
+                    text = label,
+                    fontSize = labelFontSize,
+                    letterSpacing = 2.sp,
+                    color = accent,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }

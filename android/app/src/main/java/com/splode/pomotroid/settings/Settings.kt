@@ -33,6 +33,12 @@ data class Settings(
     val reminderAutoDismiss: Boolean = false,
     val reminderAutoDismissSecs: Int = 15,
     val reminderVibrate: Boolean = true,
+    /** 静默时段：该时间段内不弹强提醒（避免睡觉时被打扰）。 */
+    val quietHoursEnabled: Boolean = false,
+    /** 静默开始小时（0-23）。 */
+    val quietStartHour: Int = 23,
+    /** 静默结束小时（0-23）。 */
+    val quietEndHour: Int = 7,
     // 悬浮球
     val floatingBallEnabled: Boolean = false,
     val floatingBallOpacity: Int = 90,
@@ -52,7 +58,21 @@ data class Settings(
     val syncBranch: String = "main",
     val syncEnabled: Boolean = false,
     val syncIntervalMins: Int = 30,
-)
+) {
+    /**
+     * 当前是否处于静默时段。
+     *
+     * 支持跨午夜区间（如 23 → 7）。
+     */
+    fun isInQuietHours(nowHour: Int = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)): Boolean {
+        if (!quietHoursEnabled) return false
+        val s = quietStartHour.coerceIn(0, 23)
+        val e = quietEndHour.coerceIn(0, 23)
+        return if (s == e) false
+        else if (s < e) nowHour in s until e
+        else nowHour >= s || nowHour < e
+    }
+}
 
 class SettingsStore(private val context: Context) {
 
@@ -73,6 +93,9 @@ class SettingsStore(private val context: Context) {
             reminderAutoDismiss = p[K.reminderAutoDismiss] ?: false,
             reminderAutoDismissSecs = p[K.reminderAutoDismissSecs] ?: 15,
             reminderVibrate = p[K.reminderVibrate] ?: true,
+            quietHoursEnabled = p[K.quietHoursEnabled] ?: false,
+            quietStartHour = p[K.quietStartHour] ?: 23,
+            quietEndHour = p[K.quietEndHour] ?: 7,
             floatingBallEnabled = p[K.floatingBallEnabled] ?: false,
             floatingBallOpacity = p[K.floatingBallOpacity] ?: 90,
             floatingBallSize = p[K.floatingBallSize] ?: 120,
@@ -119,6 +142,9 @@ class SettingsStore(private val context: Context) {
         val reminderAutoDismiss = booleanPreferencesKey("reminder_auto_dismiss")
         val reminderAutoDismissSecs = intPreferencesKey("reminder_auto_dismiss_secs")
         val reminderVibrate = booleanPreferencesKey("reminder_vibrate")
+        val quietHoursEnabled = booleanPreferencesKey("quiet_hours_enabled")
+        val quietStartHour = intPreferencesKey("quiet_start_hour")
+        val quietEndHour = intPreferencesKey("quiet_end_hour")
         val floatingBallEnabled = booleanPreferencesKey("floating_ball_enabled")
         val floatingBallOpacity = intPreferencesKey("floating_ball_opacity")
         val floatingBallSize = intPreferencesKey("floating_ball_size")

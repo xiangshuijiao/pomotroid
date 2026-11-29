@@ -2,7 +2,6 @@ package com.splode.pomotroid.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,8 +39,9 @@ import java.util.Calendar
 /**
  * GitHub 贡献图风格的年视图热力图。
  *
- * 布局与桌面版一致：7 行（周日→周六）× 53 列（周），
- * 4 级色阶，月份标签在顶部，星期标签在左侧。
+ * 手机上横向 53 列放不下，改为**竖排**布局：每周一行（7 格），
+ * 从上到下按时间顺序排列，月份标签在左侧。这样既不需要横向滚动，
+ * 也不会出现标签被裁切的问题，视觉上更接近「时间轴」。
  */
 @Composable
 fun Heatmap(
@@ -52,25 +53,25 @@ fun Heatmap(
     val byDate = remember(entries) { entries.associate { it.date to it.count } }
 
     val grid = remember(year, byDate) { buildGrid(year, byDate) }
-    val cell = 12.dp
-    val gap = 2.dp
-    val stride = cell + gap
+    val cell = 13.dp
+    val gap = 3.dp
     val scrollState = rememberScrollState()
 
-    // 53 列在手机上放不下，改为横向滚动，并自动定位到当前周
+    // 自动定位到当前周
     val todayWeek = remember(year, grid) {
+        val cal = Calendar.getInstance()
         val todayStr = "%04d-%02d-%02d".format(
-            Calendar.getInstance().get(Calendar.YEAR),
-            Calendar.getInstance().get(Calendar.MONTH) + 1,
-            Calendar.getInstance().get(Calendar.DAY_OF_MONTH),
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH) + 1,
+            cal.get(Calendar.DAY_OF_MONTH),
         )
         grid.weeks.indexOfFirst { week -> week.any { it.date == todayStr } }
     }
-    val stridePx = with(LocalDensity.current) { stride.toPx() }
-    LaunchedEffect(year, todayWeek, stridePx) {
+    val rowHeightPx = with(LocalDensity.current) { (cell + gap).toPx() }
+    LaunchedEffect(year, todayWeek, rowHeightPx) {
         if (todayWeek >= 0) {
-            // 把当前周滚到可视区中间偏右，前后各留几周上下文
-            val target = (todayWeek * stridePx - stridePx * 8).toInt().coerceAtLeast(0)
+            // 让当前周大致落在可视区中部
+            val target = (todayWeek * rowHeightPx - rowHeightPx * 6).toInt().coerceAtLeast(0)
             scrollState.scrollTo(target)
         } else {
             scrollState.scrollTo(0)
@@ -80,65 +81,51 @@ fun Heatmap(
     var tooltip by remember { mutableStateOf<Pair<String, Int>?>(null) }
 
     Column(modifier = modifier) {
-        Row {
-            // 星期标签（只标周一/三/五，与桌面版一致）
-            Column(
-                verticalArrangement = Arrangement.spacedBy(gap),
-                modifier = Modifier.padding(end = 4.dp),
-            ) {
-                Spacer(Modifier.height(14.dp))
-                repeat(7) { row ->
-                    Box(modifier = Modifier.height(cell), contentAlignment = Alignment.CenterEnd) {
-                        if (row == 1 || row == 3 || row == 5) {
+        // 竖排：每周一行，左侧月份标签 + 7 个格子
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(220.dp)
+                .verticalScroll(scrollState),
+            verticalArrangement = Arrangement.spacedBy(gap),
+        ) {
+            grid.weeks.forEachIndexed { weekIndex, week ->
+                val monthLabel = grid.months.firstOrNull { it.first == weekIndex }?.second
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(gap),
+                ) {
+                    // 月份标签固定宽度，避免格子错位
+                    Box(modifier = Modifier.width(30.dp), contentAlignment = Alignment.CenterEnd) {
+                        if (monthLabel != null) {
                             Text(
-                                text = dowLabel(row),
-                                fontSize = 8.sp,
-                                color = c.foreground.copy(alpha = 0.5f),
+                                text = monthLabel,
+                                fontSize = 9.sp,
+                                color = c.foreground.copy(alpha = 0.55f),
+                                maxLines = 1,
                             )
                         }
                     }
-                }
-            }
-
-            Column(modifier = Modifier.horizontalScroll(scrollState)) {
-                // 月份标签
-                Box(modifier = Modifier.height(14.dp)) {
-                    grid.months.forEach { (weekIndex, label) ->
-                        Text(
-                            text = label,
-                            fontSize = 9.sp,
-                            color = c.foreground.copy(alpha = 0.55f),
-                            modifier = Modifier.padding(start = stride * weekIndex),
-                        )
-                    }
-                }
-
-                // 格子
-                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    grid.weeks.forEach { week ->
-                        Column(verticalArrangement = Arrangement.spacedBy(gap)) {
-                            week.forEach { day ->
-                                Box(
-                                    modifier = Modifier
-                                        .size(cell)
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(levelColor(day.level, c.heat0, c.heat1, c.heat2, c.heat3))
-                                        .pointerInput(day.date) {
-                                            detectTapGestures(
-                                                onTap = {
-                                                    tooltip = if (day.dimmed) null else day.date to day.count
-                                                }
-                                            )
+                    week.forEach { day ->
+                        Box(
+                            modifier = Modifier
+                                .size(cell)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(levelColor(day.level, c.heat0, c.heat1, c.heat2, c.heat3))
+                                .pointerInput(day.date) {
+                                    detectTapGestures(
+                                        onTap = {
+                                            tooltip = if (day.dimmed) null else day.date to day.count
                                         }
-                                )
-                            }
-                        }
+                                    )
+                                }
+                        )
                     }
                 }
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
 
         // 图例 + 选中提示
         Row(

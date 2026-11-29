@@ -19,7 +19,13 @@ class ReminderReceiver : BroadcastReceiver() {
 
         val app = context.applicationContext as? PomotroidApp ?: return
         val settings = runBlocking { app.settingsStore.flow.first() }
-        if (!settings.reminderEnabled) return
+        if (!settings.reminderEnabled) {
+            ReminderScheduler.cancel(context)
+            return
+        }
+
+        // 提醒窗口期已关闭（用户已开始下一轮，或从未结束过番茄）→ 不再打扰
+        if (!ReminderScheduler.isActive(context)) return
 
         // 用户已经开始下一轮了，提醒窗口期结束
         if (app.timerEngine.state.value.isRunning) {
@@ -27,8 +33,22 @@ class ReminderReceiver : BroadcastReceiver() {
             return
         }
 
+        // 静默时段内不弹窗，但仍继续排下一次，等静默结束后恢复
+        if (settings.isInQuietHours()) {
+            ReminderScheduler.scheduleNext(
+                context,
+                settings,
+                ReminderScheduler.popupCount(context) + 1,
+                ReminderScheduler.workEndedAt(context),
+            )
+            return
+        }
+
         val popupCount = intent.getIntExtra(ReminderScheduler.EXTRA_POPUP_COUNT, 2)
-        val workEndedAt = intent.getLongExtra(ReminderScheduler.EXTRA_WORK_ENDED_AT, System.currentTimeMillis())
+        val workEndedAt = intent.getLongExtra(
+            ReminderScheduler.EXTRA_WORK_ENDED_AT,
+            ReminderScheduler.workEndedAt(context),
+        )
 
         ReminderScheduler.fire(
             context = context,

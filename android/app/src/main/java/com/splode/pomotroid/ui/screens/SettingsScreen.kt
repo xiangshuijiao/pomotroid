@@ -163,6 +163,28 @@ fun SettingsScreen(
                         onChange = { onInt("reminder_auto_dismiss_secs", it) },
                     )
                 }
+                ToggleRow(
+                    label = "静默时段",
+                    description = "该时间段内不弹强提醒，避免睡觉时被打扰",
+                    checked = settings.quietHoursEnabled,
+                    onChange = { onBool("quiet_hours_enabled", it) },
+                )
+                if (settings.quietHoursEnabled) {
+                    SliderRow(
+                        label = "静默开始",
+                        value = settings.quietStartHour,
+                        range = 0f..23f,
+                        unit = "点",
+                        onChange = { onInt("quiet_start_hour", it) },
+                    )
+                    SliderRow(
+                        label = "静默结束",
+                        value = settings.quietEndHour,
+                        range = 0f..23f,
+                        unit = "点",
+                        onChange = { onInt("quiet_end_hour", it) },
+                    )
+                }
             }
         }
 
@@ -505,7 +527,8 @@ private fun ThemeRow(
                         .background(
                             if (selected) c.focusRound.copy(alpha = 0.18f)
                             else c.foreground.copy(alpha = 0.06f)
-                        ),
+                        )
+                        .clickable { onPick(name) },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(

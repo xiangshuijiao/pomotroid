@@ -103,12 +103,12 @@
     }
   }
 
-  // --- GitHub 云同步 ---
-  let syncRepo = $state('');
-  let syncBranch = $state('main');
-  let syncToken = $state('');
-  let syncInterval = $state(30);
-  let syncHasToken = $state(false);
+  // --- 阿里云 OSS 云同步 ---
+  let syncAccessKeyId = $state('');
+  let syncAccessKeySecret = $state('');
+  let syncBucket = $state('');
+  let syncInterval = $state(10);
+  let syncHasSecret = $state(false);
   let syncBusy = $state(false);
   let syncMessage = $state('');
   let syncError = $state(false);
@@ -116,10 +116,10 @@
   onMount(async () => {
     try {
       const cfg = await syncGetConfig();
-      syncRepo = cfg.repo;
-      syncBranch = cfg.branch;
+      syncAccessKeyId = cfg.access_key_id;
+      syncBucket = cfg.bucket;
       syncInterval = cfg.interval_mins;
-      syncHasToken = cfg.has_token;
+      syncHasSecret = cfg.has_secret;
     } catch {
       /* 非 Tauri 环境忽略 */
     }
@@ -128,15 +128,16 @@
   async function saveSyncConfig() {
     try {
       await syncSetConfig({
-        repo: syncRepo,
-        branch: syncBranch || 'main',
-        token: syncToken,
+        accessKeyId: syncAccessKeyId,
+        accessKeySecret: syncAccessKeySecret,
+        bucket: syncBucket,
+        endpoint: '',
         enabled: true,
         intervalMins: syncInterval,
       });
-      if (syncToken) {
-        syncHasToken = true;
-        syncToken = '';
+      if (syncAccessKeySecret) {
+        syncHasSecret = true;
+        syncAccessKeySecret = '';
       }
     } catch (e) {
       syncMessage = String(e);
@@ -385,45 +386,45 @@
     />
   {/if}
 
-  <div class="group-heading">GitHub 云同步</div>
+  <div class="group-heading">阿里云 OSS 云同步</div>
 
   <div class="sync-group">
     <div class="sync-row">
-      <span class="sync-label">仓库</span>
+      <span class="sync-label">AccessKey ID</span>
       <input
         class="sync-input"
         type="text"
-        placeholder="owner/repo"
-        bind:value={syncRepo}
+        placeholder="LTAI..."
+        bind:value={syncAccessKeyId}
         onblur={saveSyncConfig}
       />
     </div>
     <div class="sync-row">
-      <span class="sync-label">分支</span>
-      <input
-        class="sync-input"
-        type="text"
-        placeholder="main"
-        bind:value={syncBranch}
-        onblur={saveSyncConfig}
-      />
-    </div>
-    <div class="sync-row">
-      <span class="sync-label">Token</span>
+      <span class="sync-label">AccessKey Secret</span>
       <input
         class="sync-input"
         type="password"
-        placeholder={syncHasToken ? '已设置（留空则不修改）' : 'ghp_...'}
-        bind:value={syncToken}
+        placeholder={syncHasSecret ? '已设置（留空则不修改）' : '请输入 Secret'}
+        bind:value={syncAccessKeySecret}
         onblur={saveSyncConfig}
       />
     </div>
     <div class="sync-row">
-      <span class="sync-label">自动同步间隔</span>
+      <span class="sync-label">Bucket</span>
+      <input
+        class="sync-input"
+        type="text"
+        placeholder="my-pomotroid"
+        bind:value={syncBucket}
+        onblur={saveSyncConfig}
+      />
+    </div>
+    <div class="sync-row">
+      <span class="sync-label">轮询间隔（分钟）</span>
       <input
         class="sync-input sync-input--num"
         type="number"
-        min="5"
+        min="1"
         max="1440"
         bind:value={syncInterval}
         onblur={saveSyncConfig}
@@ -443,8 +444,9 @@
     {/if}
 
     <p class="sync-note">
-      数据以 JSON 提交到仓库根目录的 <code>pomotroid-sync.json</code>。同步采用「并集合并」，
-      多台设备各自记录都会保留，重复同步不会产生重复数据。Token 需要 <code>repo</code> 权限。
+      数据以 JSON 上传到 Bucket 根目录的 <code>pomotroid-sync.json</code>。同步采用「并集合并」，
+      多台设备各自记录都会保留，重复同步不会产生重复数据。每完成一个番茄会自动同步，
+      并按上面的间隔轮询拉取其他设备的数据。
     </p>
   </div>
 

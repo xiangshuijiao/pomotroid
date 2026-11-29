@@ -198,6 +198,32 @@ pub fn run() {
                 });
             }
 
+            // --- 云同步：启动时同步一次 + 定时轮询拉取其他设备的数据 ---
+            {
+                let app_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    // 启动后稍等，避免和窗口初始化抢资源
+                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                    loop {
+                        let interval = {
+                            let state = app_handle.state::<crate::db::DbState>();
+                            match commands::sync_poll_once(state.inner().clone()).await {
+                                Ok(Some(mins)) => mins,
+                                Ok(None) => 10,
+                                Err(e) => {
+                                    log::debug!("[sync] 轮询跳过: {e}");
+                                    10
+                                }
+                            }
+                        };
+                        tokio::time::sleep(std::time::Duration::from_secs(
+                            (interval.max(1) as u64) * 60,
+                        ))
+                        .await;
+                    }
+                });
+            }
+
             // --- Window event handlers ---
             let main_window = app
                 .get_webview_window("main")

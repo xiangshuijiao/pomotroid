@@ -86,14 +86,15 @@ export const onFloatingMenu = (
     (e) => cb(e.payload)
   );
 
-// --- GitHub sync（云同步） ---
+// --- 阿里云 OSS 云同步 ---
 
 export interface SyncConfigView {
-  repo: string;
-  branch: string;
+  access_key_id: string;
+  bucket: string;
+  endpoint: string;
   enabled: boolean;
   interval_mins: number;
-  has_token: boolean;
+  has_secret: boolean;
 }
 
 export interface SyncResult {
@@ -106,9 +107,10 @@ export interface SyncResult {
 export const syncGetConfig = () => invoke<SyncConfigView>('sync_get_config');
 
 export const syncSetConfig = (args: {
-  repo: string;
-  branch: string;
-  token: string;
+  accessKeyId: string;
+  accessKeySecret: string;
+  bucket: string;
+  endpoint: string;
   enabled: boolean;
   intervalMins: number;
 }) => invoke<void>('sync_set_config', args);

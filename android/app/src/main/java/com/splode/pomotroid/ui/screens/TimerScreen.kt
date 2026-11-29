@@ -62,13 +62,13 @@ fun TimerScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        // 番茄序号
+        // 今日已完成番茄数（来自数据库真实完成记录，跳过/重置不计入）
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = accent.copy(alpha = 0.12f),
         ) {
             Text(
-                text = "第 ${state.roundIndex} 个番茄",
+                text = "今日已完成 ${state.completedToday} 个番茄",
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 color = accent,

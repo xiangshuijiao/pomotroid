@@ -145,6 +145,7 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
                     FloatingBallContent(
                         state = state,
                         opacity = opacity,
+                        ballSize = ballSize,
                         onTap = { openMain() },
                     )
                 }
@@ -169,6 +170,9 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
     /**
      * 拖动：记录按下时的窗口坐标与手指原始坐标，移动时用差值直接更新。
      * 不做 DPI 换算，也不做异步查询，因此完全跟手。
+     *
+     * 松手时若靠近左右边缘，自动吸附到边缘并半隐藏（只露出一条竖边），
+     * 避免出现「只显示一小半」的尴尬状态；点击露出的部分即可展开。
      */
     private fun attachDrag(v: View) {
         var downRawX = 0f
@@ -204,7 +208,16 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
                 }
                 MotionEvent.ACTION_UP -> {
                     dragging = false
-                    if (!moved) v.performClick()
+                    if (!moved) {
+                        // 折叠状态下点击 → 先展开，不打开主界面
+                        if (collapsed) {
+                            expand()
+                        } else {
+                            v.performClick()
+                        }
+                    } else {
+                        snapToEdge()
+                    }
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> {
@@ -215,6 +228,47 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
             }
         }
         v.setOnClickListener { openMain() }
+    }
+
+    /** 是否处于「吸附到边缘、半隐藏」状态。 */
+    private var collapsed = false
+
+    /** 松手后吸附到最近的左右边缘。 */
+    private fun snapToEdge() {
+        val v = view ?: return
+        val p = params ?: return
+        val screenW = resources.displayMetrics.widthPixels
+        val sizePx = p.width
+        val margin = dp(4)
+
+        // 判断离哪边更近
+        val centerX = p.x + sizePx / 2
+        val toLeft = centerX < screenW / 2
+
+        // 折叠时只露出约 40% 宽度，形成一条可点击的竖边
+        val visible = (sizePx * 0.4f).toInt()
+        p.x = if (toLeft) -(sizePx - visible) else screenW - visible
+        collapsed = true
+
+        // 纵向夹在屏幕内
+        val screenH = resources.displayMetrics.heightPixels
+        p.y = p.y.coerceIn(margin, (screenH - sizePx - margin).coerceAtLeast(margin))
+
+        runCatching { wm.updateViewLayout(v, p) }
+    }
+
+    /** 从折叠状态展开到屏幕内。 */
+    private fun expand() {
+        val v = view ?: return
+        val p = params ?: return
+        val screenW = resources.displayMetrics.widthPixels
+        val sizePx = p.width
+        val margin = dp(8)
+
+        val wasLeft = p.x < 0
+        p.x = if (wasLeft) margin else screenW - sizePx - margin
+        collapsed = false
+        runCatching { wm.updateViewLayout(v, p) }
     }
 
     private fun openMain() {
@@ -272,6 +326,7 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
 private fun FloatingBallContent(
     state: TimerState,
     opacity: Float,
+    ballSize: Int,
     onTap: () -> Unit,
 ) {
     val accent = when (state.roundType) {
@@ -280,6 +335,10 @@ private fun FloatingBallContent(
         RoundType.LONG_BREAK -> Color(0xFF5B8FC7)
     }
     val timeText = "%02d:%02d".format(state.remainingSecs / 60, state.remainingSecs % 60)
+
+    // 环尺寸跟随窗口尺寸，留出一点内边距避免描边被裁切
+    val ringSize = (ballSize - 8).coerceAtLeast(40).dp
+    val stroke = (ballSize * 0.06f).coerceIn(2f, 8f).dp
 
     Box(
         modifier = Modifier
@@ -293,8 +352,8 @@ private fun FloatingBallContent(
             timeText = timeText,
             label = "",
             accent = accent,
-            size = 120.dp,
-            strokeWidth = 7.dp,
+            size = ringSize,
+            strokeWidth = stroke,
         )
     }
 }

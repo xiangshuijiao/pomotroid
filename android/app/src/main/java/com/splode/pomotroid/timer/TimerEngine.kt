@@ -65,7 +65,11 @@ class TimerEngine(
         val st = _state.value
         if (st.isRunning || st.isPaused) return
         val total = Sequence.durationFor(st.roundType, settings)
-        _state.value = st.copy(totalSecs = total, elapsedSecs = 0)
+        _state.value = st.copy(
+            totalSecs = total,
+            elapsedSecs = 0,
+            completedToday = refreshCompletedToday(),
+        )
     }
 
     fun toggle() {
@@ -134,6 +138,7 @@ class TimerEngine(
             totalSecs = total,
             isRunning = false,
             isPaused = false,
+            completedToday = refreshCompletedToday(),
             sessionId = -1,
             startedAtEpoch = 0,
         )
@@ -155,6 +160,7 @@ class TimerEngine(
             isRunning = false,
             isPaused = false,
             roundIndex = nextIndex,
+            completedToday = refreshCompletedToday(),
             sessionId = -1,
             startedAtEpoch = 0,
         )
@@ -179,6 +185,7 @@ class TimerEngine(
             isRunning = false,
             isPaused = false,
             roundIndex = st.roundIndex,
+            completedToday = refreshCompletedToday(),
             sessionId = -1,
             startedAtEpoch = 0,
         )
@@ -248,6 +255,7 @@ class TimerEngine(
                 isRunning = false,
                 isPaused = false,
                 roundIndex = nextIndex,
+                completedToday = refreshCompletedToday(),
                 sessionId = -1,
                 startedAtEpoch = 0,
             )
@@ -262,5 +270,15 @@ class TimerEngine(
         } finally {
             completing.set(false)
         }
+    }
+
+    /** 从数据库读取今天真实完成的番茄数（跳过/重置不计入）。 */
+    private fun refreshCompletedToday(): Int = runCatching { db.today().rounds }.getOrDefault(0)
+
+    /** 刷新「今日已完成」计数，供界面在切页/恢复时同步。 */
+    fun refreshCompletedCount() {
+        val st = _state.value
+        val n = refreshCompletedToday()
+        if (n != st.completedToday) _state.value = st.copy(completedToday = n)
     }
 }
