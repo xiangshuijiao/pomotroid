@@ -172,6 +172,39 @@ object OssSync {
 
         /** 指定地域下某个 key 的完整 URL。 */
         fun urlIn(region: String, key: String) = "https://${hostIn(region)}/$key"
+
+        /**
+         * 保存前的静态校验（与桌面端 `sync::validate_config` 保持一致）。
+         *
+         * 这两类错误占了 COS 同步失败的绝大多数，而且都不会自愈 ——
+         * 与其让用户等到同步失败后去猜「是权限还是网络」，不如保存时就指出字段。
+         */
+        val configError: String?
+            get() {
+                if (keyId.isNotEmpty() && !keyId.startsWith("AKID")) {
+                    val hint = if (keyId.startsWith("LTAI")) {
+                        "以 `LTAI` 开头的是阿里云 AccessKey，在腾讯云 COS 上用不了；" +
+                            "腾讯云的 SecretId 以 `AKID` 开头。"
+                    } else {
+                        "腾讯云的 SecretId 以 `AKID` 开头。"
+                    }
+                    return "SecretId 格式不对：$hint" +
+                        "请到腾讯云控制台「访问管理 → API 密钥管理」重新复制。"
+                }
+                if (bucketName.isNotEmpty() && !looksLikeCosBucket(bucketName)) {
+                    return "桶名 `$bucketName` 缺少 APPID 后缀。腾讯云 COS 的桶名形如 " +
+                        "`my-pomotroid-1305415837`（末尾是数字 APPID），请到控制台复制完整桶名。"
+                }
+                return null
+            }
+
+        /** 桶名末尾是否带 `-<数字>` 的 APPID 后缀。 */
+        private fun looksLikeCosBucket(name: String): Boolean {
+            val idx = name.lastIndexOf('-')
+            if (idx <= 0) return false
+            val appid = name.substring(idx + 1)
+            return appid.length >= 5 && appid.all { it.isDigit() }
+        }
     }
 
     /** 去掉所有空白字符（含首尾空格、\r、\n、制表符）与不可见控制字符。 */
@@ -699,7 +732,7 @@ object OssSync {
         try {
             if (conn.responseCode == 404) return null to null
             if (conn.responseCode !in 200..299) {
-                throw IOException("COS 返回 ${conn.responseCode}: ${readBody(conn)}")
+                throw IOException(cosFailure(conn.responseCode, readBody(conn)))
             }
             val etag = conn.getHeaderField("ETag")
             return conn.inputStream.use { it.readBytes() } to etag
@@ -726,7 +759,7 @@ object OssSync {
             conn.doOutput = true
             conn.outputStream.use { it.write(body) }
             if (conn.responseCode !in 200..299) {
-                throw IOException("COS 返回 ${conn.responseCode}: ${readBody(conn)}")
+                throw IOException(cosFailure(conn.responseCode, readBody(conn)))
             }
         } finally {
             conn.disconnect()
@@ -736,6 +769,43 @@ object OssSync {
     private fun readBody(conn: HttpURLConnection): String {
         val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
         return stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+    }
+
+    /** 从 COS 的 XML 错误体里抽出 `<Code>` 内容。 */
+    private fun cosErrorCode(body: String): String? {
+        val start = body.indexOf("<Code>").takeIf { it >= 0 }?.plus("<Code>".length) ?: return null
+        val end = body.indexOf("</Code>", start).takeIf { it >= 0 } ?: return null
+        return body.substring(start, end).trim().ifEmpty { null }
+    }
+
+    /**
+     * 把 COS 的原始错误翻译成用户能直接照做的中文提示（与桌面端一致）。
+     *
+     * COS 的错误体是英文 + 错误码，用户看不出「我该改哪里」。
+     */
+    private fun cosFailure(status: Int, body: String): String {
+        val code = cosErrorCode(body)
+        val hint = when (code) {
+            "InvalidAccessKeyId" ->
+                "SecretId 无效。腾讯云的 SecretId 必须以 `AKID` 开头；" +
+                    "以 `LTAI` 开头的是阿里云 AccessKey，在这里用不了。" +
+                    "请到腾讯云控制台「访问管理 → API 密钥管理」重新复制 SecretId 与 SecretKey。"
+            "SignatureDoesNotMatch" ->
+                "SecretKey 不正确（签名校验失败）。请重新复制完整的 SecretKey，注意不要漏掉结尾字符。"
+            "NoSuchBucket" ->
+                "桶不存在。腾讯云桶名必须带 APPID 后缀，形如 `my-pomotroid-1305415837`；" +
+                    "只填 `my-pomotroid` 会找不到桶。"
+            "AccessDenied" ->
+                "没有权限。请确认该密钥所属账号/子账号被授予了这个桶的读写权限" +
+                    "（需要 GetObject、PutObject、HeadObject、GetBucket）。"
+            "RequestTimeTooSkewed" -> "本机系统时间偏差过大，请校准系统时间后重试。"
+            else -> null
+        }
+
+        val base = hint?.let { "COS 同步失败：$it" } ?: "COS 返回 $status"
+        val withCode = if (code.isNullOrEmpty()) base else "$base（错误码 $code）"
+        // 只对未知错误附带原始响应体，已知错误不必再刷一屏 XML。
+        return if (hint == null) "$withCode: $body" else withCode
     }
 
     /**

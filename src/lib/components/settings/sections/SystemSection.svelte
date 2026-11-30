@@ -8,6 +8,8 @@
     syncNow,
     syncPull,
     syncPush,
+    staleInstallPath,
+    removeStaleInstall,
   } from '$lib/ipc';
   import SettingsToggle from '$lib/components/settings/SettingsToggle.svelte';
   import * as m from '$paraglide/messages.js';
@@ -115,6 +117,12 @@
   let syncMessage = $state('');
   let syncError = $state(false);
 
+  // 遗留旧版安装（如 perMachine 装到 C:\Program Files 的旧版本）。
+  // 两个版本共存时，桌面快捷方式可能指向旧 exe，用户会以为「设置没生效」。
+  let stalePath = $state<string | null>(null);
+  let staleBusy = $state(false);
+  let staleMessage = $state('');
+
   onMount(async () => {
     try {
       const cfg = await syncGetConfig();
@@ -124,9 +132,30 @@
     } catch {
       /* 非 Tauri 环境忽略 */
     }
+    try {
+      stalePath = await staleInstallPath();
+    } catch {
+      /* 非 Windows 或非 Tauri 环境忽略 */
+    }
   });
 
-  async function saveSyncConfig() {
+  async function handleRemoveStale() {
+    if (!stalePath || staleBusy) return;
+    staleBusy = true;
+    staleMessage = '';
+    try {
+      await removeStaleInstall(stalePath);
+      staleMessage = '已在管理员权限下清理，若仍有残留请重启后重试';
+      stalePath = await staleInstallPath().catch(() => null);
+    } catch (e) {
+      staleMessage = String(e);
+    } finally {
+      staleBusy = false;
+    }
+  }
+
+  /// 返回是否保存成功；调用方据此决定要不要继续执行同步。
+  async function saveSyncConfig(): Promise<boolean> {
     try {
       await syncSetConfig({
         accessKeyId: syncAccessKeyId,
@@ -140,9 +169,16 @@
         syncHasSecret = true;
         syncAccessKeySecret = '';
       }
+      // 保存成功是「静默」的；之前失败的提示要清掉，否则会一直挂着
+      if (syncError) {
+        syncMessage = '';
+        syncError = false;
+      }
+      return true;
     } catch (e) {
       syncMessage = String(e);
       syncError = true;
+      return false;
     }
   }
 
@@ -151,7 +187,9 @@
     syncMessage = '';
     syncError = false;
     try {
-      await saveSyncConfig();
+      // 配置保存失败时不要继续同步：否则「SecretId 格式不对」会被
+      // 后续的「请先填写…」覆盖，用户看不到真正要改的字段。
+      if (!(await saveSyncConfig())) return;
       const r = await fn();
       syncMessage = r.message;
     } catch (e) {
@@ -389,6 +427,22 @@
 
   <div class="group-heading">腾讯云 COS 云同步</div>
 
+  {#if stalePath}
+    <div class="stale-warning">
+      <p class="stale-title">检测到旧版本安装</p>
+      <p class="stale-body">
+        这台电脑上还留着 <code>{stalePath}</code>。旧版本的桌面快捷方式可能指向它，
+        导致你打开的还是旧版本、设置改了却不生效。清理后只会保留当前版本。
+      </p>
+      <button class="sync-btn" onclick={handleRemoveStale} disabled={staleBusy}>
+        {staleBusy ? '清理中…' : '以管理员身份清理'}
+      </button>
+      {#if staleMessage}
+        <p class="sync-note">{staleMessage}</p>
+      {/if}
+    </div>
+  {/if}
+
   <div class="sync-group">
     <div class="sync-row">
       <span class="sync-label">SecretId</span>
@@ -584,6 +638,34 @@
   .sync-note--error {
     color: var(--color-focus-round);
     opacity: 1;
+  }
+
+  .stale-warning {
+    margin: 0 20px 12px;
+    padding: 12px 14px;
+    border-radius: 9px;
+    border: 1px solid var(--color-focus-round);
+    background: color-mix(in oklch, var(--color-focus-round) 10%, transparent);
+  }
+
+  .stale-title {
+    margin: 0 0 6px;
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--color-foreground);
+  }
+
+  .stale-body {
+    margin: 0 0 10px;
+    font-size: 0.75rem;
+    line-height: 1.55;
+    color: var(--color-foreground);
+    opacity: 0.8;
+  }
+
+  .stale-body code {
+    font-size: 0.72rem;
+    word-break: break-all;
   }
 
   .slider-meta {

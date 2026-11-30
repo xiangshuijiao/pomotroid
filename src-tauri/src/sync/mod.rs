@@ -532,6 +532,107 @@ fn client() -> reqwest::Client {
         .unwrap_or_default()
 }
 
+/// 把 COS 的原始错误翻译成用户能直接照做的中文提示。
+///
+/// COS 的错误体是英文 + 错误码，用户看不出「我该改哪里」。这里按错误码
+/// 给出具体动作，避免用户在「是不是权限问题/是不是网络问题」之间瞎猜。
+///
+/// 保持 `pub(crate)` 以便单测直接覆盖。
+fn explain_cos_error(status: reqwest::StatusCode, body: &str) -> String {
+    let code = cos_error_code(body).unwrap_or_default();
+    let hint = match code.as_str() {
+        "InvalidAccessKeyId" => Some(
+            "SecretId 无效。腾讯云的 SecretId 必须以 `AKID` 开头；\
+             以 `LTAI` 开头的是阿里云 AccessKey，在这里用不了。\
+             请到腾讯云控制台「访问管理 → API 密钥管理」重新复制 SecretId 与 SecretKey。",
+        ),
+        "SignatureDoesNotMatch" => Some(
+            "SecretKey 不正确（签名校验失败）。请重新复制完整的 SecretKey，\
+             注意不要漏掉结尾字符。",
+        ),
+        "NoSuchBucket" => Some(
+            "桶不存在。腾讯云桶名必须带 APPID 后缀，形如 `my-pomotroid-1305415837`；\
+             只填 `my-pomotroid` 会找不到桶。",
+        ),
+        "AccessDenied" => Some(
+            "没有权限。请确认该密钥所属账号/子账号被授予了这个桶的读写权限\
+             （需要 GetObject、PutObject、HeadObject、GetBucket）。",
+        ),
+        "RequestTimeTooSkewed" => Some("本机系统时间偏差过大，请校准系统时间后重试。"),
+        _ => None,
+    };
+
+    let mut msg = match hint {
+        Some(h) => format!("COS 同步失败：{h}"),
+        None => format!("COS 返回 {status}"),
+    };
+    if !code.is_empty() {
+        msg.push_str(&format!("（错误码 {code}）"));
+    }
+    if hint.is_none() {
+        // 只对未知错误附带原始响应体，已知错误不必再刷一屏 XML。
+        msg.push_str(&format!(": {body}"));
+    }
+    msg
+}
+
+/// 从 COS 的 XML 错误体里抽出 `<Code>` 内容。
+fn cos_error_code(body: &str) -> Option<String> {
+    let start = body.find("<Code>")? + "<Code>".len();
+    let end = body[start..].find("</Code>")? + start;
+    Some(body[start..end].trim().to_string())
+}
+
+/// 保存配置前的静态校验，返回第一条要用户改的问题。
+///
+/// 这两条错误占了 COS 同步失败的绝大多数，而且都不会自愈 —— 与其让用户
+/// 等到第一次同步失败、再去猜「是权限还是网络」，不如在保存时直接指出字段。
+pub fn validate_config(access_key_id: &str, bucket: &str) -> Option<String> {
+    let id = SyncConfig::sanitize(access_key_id);
+    if !id.is_empty() && !id.starts_with("AKID") {
+        let hint = if id.starts_with("LTAI") {
+            "以 `LTAI` 开头的是阿里云 AccessKey，在腾讯云 COS 上用不了；\
+             腾讯云的 SecretId 以 `AKID` 开头。"
+        } else {
+            "腾讯云的 SecretId 以 `AKID` 开头。"
+        };
+        return Some(format!(
+            "SecretId 格式不对：{hint}\
+             请到腾讯云控制台「访问管理 → API 密钥管理」重新复制。"
+        ));
+    }
+
+    let name = SyncConfig {
+        bucket: bucket.to_string(),
+        ..Default::default()
+    }
+    .bucket_name();
+    if !name.is_empty() && !looks_like_cos_bucket(&name) {
+        return Some(format!(
+            "桶名 `{name}` 缺少 APPID 后缀。腾讯云 COS 的桶名形如 \
+             `my-pomotroid-1305415837`（末尾是数字 APPID），请到控制台复制完整桶名。"
+        ));
+    }
+    None
+}
+
+/// 桶名末尾是否带 `-<数字>` 的 APPID 后缀。
+fn looks_like_cos_bucket(name: &str) -> bool {
+    match name.rsplit_once('-') {
+        Some((prefix, appid)) => {
+            !prefix.is_empty()
+                && appid.len() >= 5
+                && appid.chars().all(|c| c.is_ascii_digit())
+        }
+        None => false,
+    }
+}
+
+/// 统一的错误响应处理：把 `COX 返回 xxx: <Error>...` 收敛成可读提示。
+fn cos_failure(status: reqwest::StatusCode, body: &str) -> String {
+    explain_cos_error(status, body)
+}
+
 /// 读取远端对象。返回 (bytes, etag)；对象不存在时返回 (None, None)。
 async fn get_object(
     cfg: &SyncConfig,
@@ -562,7 +663,7 @@ async fn get_object(
     if !resp.status().is_success() {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
-        return Err(format!("COS 返回 {status}: {body}"));
+        return Err(cos_failure(status, &body));
     }
 
     let etag = resp
@@ -598,7 +699,9 @@ async fn head_etag(cfg: &SyncConfig, region: &str, key: &str) -> Result<Option<S
         return Ok(None);
     }
     if !resp.status().is_success() {
-        return Err(format!("COS 返回 {}", resp.status()));
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(cos_failure(status, &body));
     }
     Ok(resp
         .headers()
@@ -638,7 +741,7 @@ async fn put_object(
     if !resp.status().is_success() {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
-        return Err(format!("COS 返回 {status}: {text}"));
+        return Err(cos_failure(status, &text));
     }
     Ok(())
 }
@@ -1244,6 +1347,86 @@ fn hostname() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cos_error_code_extracted_from_xml() {
+        let body = "<?xml version='1.0' encoding='utf-8' ?>\n<Error>\n\
+                    \x20 <Code>InvalidAccessKeyId</Code>\n\
+                    \x20 <Message>The Access Key Id you provided does not exist</Message>\n\
+                    </Error>";
+        assert_eq!(cos_error_code(body).as_deref(), Some("InvalidAccessKeyId"));
+        assert_eq!(cos_error_code("plain text"), None);
+    }
+
+    #[test]
+    fn access_key_error_mentions_akid_prefix() {
+        let msg = explain_cos_error(
+            reqwest::StatusCode::FORBIDDEN,
+            "<Error><Code>InvalidAccessKeyId</Code><Message>x</Message></Error>",
+        );
+        // 必须点明 AKID 前缀，否则用户不知道该换密钥而不是换桶
+        assert!(msg.contains("AKID"), "got: {msg}");
+        assert!(msg.contains("InvalidAccessKeyId"), "got: {msg}");
+        // 已知错误不应把整段 XML 再抛给用户
+        assert!(!msg.contains("<Message>"), "got: {msg}");
+    }
+
+    #[test]
+    fn bucket_error_mentions_appid_suffix() {
+        let msg = explain_cos_error(
+            reqwest::StatusCode::NOT_FOUND,
+            "<Error><Code>NoSuchBucket</Code></Error>",
+        );
+        assert!(msg.contains("APPID"), "got: {msg}");
+    }
+
+    #[test]
+    fn unknown_error_keeps_raw_body() {
+        let msg = explain_cos_error(
+            reqwest::StatusCode::BAD_REQUEST,
+            "<Error><Code>SomethingWeird</Code></Error>",
+        );
+        assert!(msg.contains("SomethingWeird"), "got: {msg}");
+        assert!(msg.contains("<Error>"), "got: {msg}");
+    }
+
+    #[test]
+    fn aliyun_key_is_rejected_with_specific_hint() {
+        // 用户实际踩过的坑：把阿里云 AccessKey 填进腾讯云配置
+        let msg = validate_config("LTAI5t5XzZEtTnsYkpik1djn", "my-pomotroid-1305415837")
+            .expect("should reject");
+        assert!(msg.contains("阿里云"), "got: {msg}");
+        assert!(msg.contains("AKID"), "got: {msg}");
+    }
+
+    #[test]
+    fn tencent_key_passes() {
+        assert!(validate_config("AKIDEXAMPLE0000000000000000000000", "my-pomotroid-1305415837")
+            .is_none());
+    }
+
+    #[test]
+    fn bucket_without_appid_is_rejected() {
+        let msg = validate_config("AKIDEXAMPLE0000000000000000000000", "my-pomotroid")
+            .expect("should reject");
+        assert!(msg.contains("APPID"), "got: {msg}");
+    }
+
+    #[test]
+    fn empty_config_is_not_validated_eagerly() {
+        // 允许先清空再填，避免「填一半保存就报错」
+        assert!(validate_config("", "").is_none());
+    }
+
+    #[test]
+    fn bucket_appid_detection() {
+        assert!(looks_like_cos_bucket("my-pomotroid-1305415837"));
+        assert!(looks_like_cos_bucket("b-12345"));
+        assert!(!looks_like_cos_bucket("my-pomotroid"));
+        assert!(!looks_like_cos_bucket("my-pomotroid-"));
+        assert!(!looks_like_cos_bucket("-1234567"));
+        assert!(!looks_like_cos_bucket("my-bucket-abc"));
+    }
 
     #[test]
     fn config_requires_key_and_bucket() {

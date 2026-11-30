@@ -120,6 +120,15 @@ export const syncNow = () => invoke<SyncResult>('sync_now');
 export const syncPull = () => invoke<SyncResult>('sync_pull');
 export const syncPush = () => invoke<SyncResult>('sync_push');
 
+// --- 遗留安装 ---
+
+/** 返回遗留的旧版安装目录（如 `C:\Program Files\Pomotroid`），干净时为 `null`。 */
+export const staleInstallPath = () => invoke<string | null>('stale_install_path');
+
+/** 以管理员身份清理遗留安装。 */
+export const removeStaleInstall = (path: string) =>
+  invoke<void>('remove_stale_install', { path });
+
 // --- 静默时段 / 法定工作日 ---
 
 export interface WorkdayInfo {

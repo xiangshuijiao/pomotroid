@@ -715,6 +715,11 @@ private fun SyncActions(settings: Settings) {
 
     fun run(block: suspend () -> OssSync.Result) {
         if (busy) return
+        // 保存时就拦住注定失败的配置，别等同步失败再让用户猜
+        cfg.configError?.let {
+            status = "配置有问题：$it"
+            return
+        }
         busy = true
         status = "同步中…"
         scope.launch {

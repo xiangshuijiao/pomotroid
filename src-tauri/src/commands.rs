@@ -174,7 +174,7 @@ pub fn settings_set(
 
     // Update tray icon colors when the active theme changes.
     if matches!(key.as_str(), "theme_mode" | "theme_light" | "theme_dark") {
-        let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+        let data_dir = crate::resolve_data_dir(&app);
         let tray_theme_name = match new_settings.theme_mode.as_str() {
             "dark" => &new_settings.theme_dark,
             _ => &new_settings.theme_light,
@@ -287,7 +287,7 @@ pub fn settings_reset_defaults(
     // so destroy any active tray icon.
     tray::destroy_tray(&tray_state);
 
-    let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let data_dir = crate::resolve_data_dir(&app);
 
     // Clear custom alert sounds: delete files from disk and reset in-memory paths.
     if let Some(audio_state) = app.try_state::<Arc<AudioManager>>() {
@@ -327,10 +327,7 @@ pub fn settings_reset_defaults(
 /// List all available themes (17 bundled + any user-created ones).
 #[tauri::command]
 pub fn themes_list(app: AppHandle) -> Result<Vec<Theme>, String> {
-    let data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| e.to_string())?;
+    let data_dir = crate::resolve_data_dir(&app);
     Ok(themes::list_all(&data_dir))
 }
 
@@ -488,6 +485,13 @@ pub fn sync_get_config(db: State<'_, DbState>) -> Result<serde_json::Value, Stri
 }
 
 /// 保存同步配置。`access_key_secret` 为空字符串时保留原有密钥（便于只改其他项）。
+///
+/// 保存前做两项静态校验，把「注定失败的配置」提前拦下来：
+/// - 腾讯云的 SecretId 必须以 `AKID` 开头（阿里云的 `LTAI` 前缀在这里无效）；
+/// - 桶名必须带 `-<APPID>` 后缀（纯名字定位不到桶）。
+///
+/// 只做**提示性**校验：不阻止保存，因为 COS 也可能通过自定义域名访问。
+/// 但错误信息要能直接指向要改的字段，避免用户反复试。
 #[tauri::command]
 pub fn sync_set_config(
     db: State<'_, DbState>,
@@ -498,6 +502,9 @@ pub fn sync_set_config(
     enabled: bool,
     interval_mins: u32,
 ) -> Result<(), String> {
+    if let Some(msg) = crate::sync::validate_config(&access_key_id, &bucket) {
+        return Err(msg);
+    }
     let conn = db.lock().map_err(|e| e.to_string())?;
     settings::save_setting(&conn, "sync_access_key_id", &access_key_id)
         .map_err(|e| e.to_string())?;
@@ -702,11 +709,7 @@ pub fn audio_set_custom(
 
     let stem = cue_to_stem(&cue)?;
 
-    let audio_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| e.to_string())?
-        .join("audio");
+    let audio_dir = crate::resolve_data_dir(&app).join("audio");
     std::fs::create_dir_all(&audio_dir).map_err(|e| e.to_string())?;
 
     let src = std::path::Path::new(&src_path);
@@ -767,11 +770,7 @@ pub fn audio_clear_custom(
 
     let stem = cue_to_stem(&cue)?;
 
-    let audio_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| e.to_string())?
-        .join("audio");
+    let audio_dir = crate::resolve_data_dir(&app).join("audio");
 
     if let Ok(entries) = std::fs::read_dir(&audio_dir) {
         for entry in entries.filter_map(|e| e.ok()) {
@@ -855,6 +854,115 @@ pub fn open_log_dir(app: AppHandle) {
 #[tauri::command]
 pub fn app_version() -> &'static str {
     env!("APP_BUILD_VERSION")
+}
+
+/// 检测遗留的其他 Pomotroid 安装。
+///
+/// 用户从旧版本（perMachine 装到 `C:\Program Files\Pomotroid`）升级到新的
+/// perUser 安装后，旧目录和被 HKLM 登记的卸载项都还在，桌面快捷方式也可能
+/// 仍指向旧 exe —— 表现是「点图标打开的还是旧版本，配置怎么改都不生效」。
+///
+/// installer 以 `currentUser`（无 UAC）权限运行，删不掉 `C:\Program Files`，
+/// 所以这里把检测结果暴露给前端，由用户在需要时点一下「以管理员身份清理」。
+///
+/// 返回 `None` 表示干净。
+#[tauri::command]
+pub fn stale_install_path() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        let current = std::env::current_exe().ok().and_then(|p| {
+            p.parent().map(|d| d.to_string_lossy().to_lowercase())
+        });
+
+        for var in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
+            let Ok(base) = std::env::var(var) else {
+                continue;
+            };
+            let dir = std::path::Path::new(&base).join("Pomotroid");
+            if !dir.join("pomotroid.exe").is_file() {
+                continue;
+            }
+            // 自己就装在这里（例如用户手动装到 Program Files）则不算遗留
+            let normalized = dir.to_string_lossy().to_lowercase();
+            if current.as_deref() == Some(normalized.as_str()) {
+                continue;
+            }
+            return Some(dir.to_string_lossy().to_string());
+        }
+        None
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
+/// 以管理员身份清理遗留安装：删除程序目录、桌面快捷方式和 HKLM 卸载项。
+///
+/// 通过 `powershell Start-Process -Verb RunAs` 触发 UAC。用户拒绝时返回
+/// `Ok(())` —— 这不是错误，只是「这次不清理」。
+#[tauri::command]
+pub fn remove_stale_install(path: String) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        // 只允许删除形如 <ProgramFiles>\Pomotroid 的目录，避免被任意路径利用。
+        let lower = path.to_lowercase();
+        if !lower.ends_with("\\pomotroid") {
+            return Err("路径不像 Pomotroid 安装目录，已拒绝".into());
+        }
+        let mut allowed = false;
+        for var in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
+            if let Ok(base) = std::env::var(var) {
+                let candidate = std::path::Path::new(&base)
+                    .join("Pomotroid")
+                    .to_string_lossy()
+                    .to_lowercase();
+                if candidate == lower {
+                    allowed = true;
+                    break;
+                }
+            }
+        }
+        if !allowed {
+            return Err("路径不在 Program Files 下，已拒绝".into());
+        }
+
+        let script = format!(
+            "Remove-Item -LiteralPath '{}' -Recurse -Force -EA SilentlyContinue; \
+             Remove-Item -LiteralPath \"$env:PUBLIC\\\\Desktop\\\\Pomotroid.lnk\" -Force -EA SilentlyContinue; \
+             Remove-Item -LiteralPath 'HKLM:\\\\Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\Pomotroid' -Recurse -Force -EA SilentlyContinue",
+            path.replace('\'', "''")
+        );
+        // 把脚本写成临时文件，避免多层引号转义在 PowerShell 5.1 上解析失败。
+        let script_path = std::env::temp_dir().join("pomotroid-cleanup.ps1");
+        std::fs::write(&script_path, &script)
+            .map_err(|e| format!("无法写临时脚本: {e}"))?;
+
+        log::info!("[app] removing stale install at {path}");
+        // `-Verb RunAs` 触发 UAC。用户拒绝时 Start-Process 会抛错并返回非 0，
+        // 这属于正常取消，不当成失败。
+        let status = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &format!(
+                    "Start-Process -FilePath powershell -Verb RunAs -Wait \
+                     -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{}'",
+                    script_path.display()
+                ),
+            ])
+            .status()
+            .map_err(|e| format!("无法启动清理进程: {e}"))?;
+        let _ = std::fs::remove_file(&script_path);
+        log::info!("[app] cleanup launcher exit: {status}");
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -25,6 +25,8 @@ use commands::{
     app_version,
     check_update,
     install_update,
+    stale_install_path,
+    remove_stale_install,
     audio_clear_custom, audio_get_custom_info, audio_set_custom,
     get_log_dir, open_log_dir,
     notification_show,
@@ -50,7 +52,10 @@ use commands::{
 /// 因此改用**独立目录** `%APPDATA%\Pomotroid`（不含 bundle id），
 /// 卸载器只清理 `%APPDATA%\com.splode.pomotroid`，不会碰这里。
 /// 首次启动时若旧目录有数据则自动迁移过来。
-fn resolve_data_dir(app: &tauri::App) -> std::path::PathBuf {
+///
+/// 所有需要读写用户数据（数据库、主题、自定义音效）的地方都必须走这里，
+/// 否则会「数据库在 A 目录、主题在 B 目录」，卸载重装后主题丢失。
+pub fn resolve_data_dir(app: &tauri::AppHandle) -> std::path::PathBuf {
     let legacy = app.path().app_data_dir().ok();
 
     // 新目录：%APPDATA%\Pomotroid
@@ -77,6 +82,20 @@ fn resolve_data_dir(app: &tauri::App) -> std::path::PathBuf {
             );
             if let Err(e) = copy_dir_contents(&old, &new_dir) {
                 log::error!("[app] data migration failed: {e}");
+            }
+        } else {
+            // 早期版本只迁移了数据库，主题和自定义音效仍留在旧目录。
+            // 旧目录会被卸载器删除，因此这里补一次子目录迁移。
+            // 不覆盖新目录里已有的文件：用户可能已经在新目录里改过。
+            for sub in ["themes", "audio"] {
+                let src = old.join(sub);
+                let dst = new_dir.join(sub);
+                if src.is_dir() && !dst.exists() {
+                    log::info!("[app] migrating {} to {}", src.display(), dst.display());
+                    if let Err(e) = copy_dir_contents(&src, &dst) {
+                        log::error!("[app] failed to migrate {sub}: {e}");
+                    }
+                }
             }
         }
     }
@@ -125,7 +144,7 @@ pub fn run() {
                 log::error!("PANIC: {info}");
             }));
 
-            let app_data_dir = resolve_data_dir(app);
+            let app_data_dir = resolve_data_dir(app.handle());
 
             std::fs::create_dir_all(&app_data_dir)
                 .expect("failed to create app data directory");
@@ -574,6 +593,9 @@ pub fn run() {
             // Updater
             check_update,
             install_update,
+            // 遗留安装检测与清理
+            stale_install_path,
+            remove_stale_install,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
