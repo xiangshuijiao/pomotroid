@@ -313,14 +313,20 @@ fn schedule_next_popup(app: AppHandle, generation: u64) {
 /// 用户的核心诉求：在弹窗界面点一次「开始工作」/「稍后」/「临时静默」之后，
 /// 马上就能专注到自己的事情上，不需要再手动去关掉设置页、统计页、主窗口。
 ///
-/// 安全兜底：悬浮球没启用时不做任何隐藏，否则窗口全没了用户就再也找不到入口
-/// （只剩托盘图标，容易被忽略）。
+/// 悬浮球没启用时不能直接隐藏主窗口（否则用户找不到入口），但也不能让
+/// 全屏置顶的窗口继续霸屏 —— 退化成最小化，用户从任务栏就能恢复。
 fn hide_all_gui(app: &AppHandle) {
     let Some(settings) = current_settings(app) else {
         return;
     };
+
     if !settings.floating_ball_enabled {
-        log::info!("[reminder] 悬浮球未启用，保留主界面可见");
+        log::info!("[reminder] 悬浮球未启用，改为最小化主窗口");
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.set_fullscreen(false);
+            let _ = win.set_always_on_top(false);
+            let _ = win.minimize();
+        }
         return;
     }
 

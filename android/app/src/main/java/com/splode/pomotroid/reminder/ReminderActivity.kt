@@ -2,6 +2,7 @@ package com.splode.pomotroid.reminder
 
 import android.app.KeyguardManager
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.os.VibrationEffect
@@ -21,7 +22,6 @@ import com.splode.pomotroid.ui.screens.ReminderScreen
 import com.splode.pomotroid.ui.theme.PomotroidTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 
 /**
  * 番茄结束强提醒的全屏界面。
@@ -104,25 +104,27 @@ class ReminderActivity : ComponentActivity() {
     }
 
     /**
-     * 把 App 退回后台，只保留悬浮球。
+     * 把 App 整体退到后台，只保留悬浮球。
      *
      * 用户核心诉求：弹窗上点一次「开始工作 / 稍后 / 临时静默」之后就能直接
      * 专注自己的事，不需要再手动关掉主界面、设置页等。
      *
-     * 安全兜底：悬浮球未启用时只 finish 当前提醒页，不强行把用户踢出 App，
-     * 否则用户就再也找不到入口了。
+     * 注意不能用 `moveTaskToBack(true)`：`ReminderActivity` 是
+     * `singleInstance`，独占一个 task，退它自己那个 task 只会把**主界面
+     * 所在的 task** 顶到前台，用户照样看到主界面。必须发 HOME intent
+     * 把整个 App 压到后台。
+     *
+     * 悬浮球未启用时也照样回桌面：此时提醒页是全屏置顶的，只 finish 的话
+     * 主界面会立刻顶上来继续霸屏，用户还是得手动关。回桌面后用户从最近
+     * 任务或桌面图标都能重新进入 App，不会丢入口。
      */
     private fun sendToBackground() {
-        val app = applicationContext as? PomotroidApp
-        if (app == null) {
-            moveTaskToBack(true)
-            return
-        }
-        val enabled = runCatching {
-            kotlinx.coroutines.runBlocking { app.settingsStore.flow.first().floatingBallEnabled }
-        }.getOrDefault(false)
-        if (enabled) {
-            moveTaskToBack(true)
+        runCatching {
+            val home = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_HOME)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(home)
         }
     }
 

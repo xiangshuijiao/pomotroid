@@ -37,11 +37,14 @@
       // 注意：后端参数单位是**分钟**，上限 1440。
       await quietSnooze(Math.round(hours * 60));
       snoozeMessage = `已静默 ${hours} 小时，期间不再弹提醒`;
-      // 静默后立即收起当前提醒
+      // 静默后收起遮罩，并让 Rust 收起所有界面只留悬浮球。
+      // 必须走 reminderDismiss()：它才会触发后端的 hide_all_gui()，
+      // 只调本地 hide() 的话主界面/设置页/统计页仍堆在屏幕上。
       setTimeout(() => {
         hide();
         snoozeMessage = '';
         snoozeHours = 0;
+        void reminderDismiss();
       }, 900);
     } catch (e) {
       snoozeMessage = `设置失败：${e}`;
@@ -67,6 +70,9 @@
       autoDismissTimer = setTimeout(() => {
         autoDismissTimer = null;
         payload = null;
+        // 必须通知后端：否则窗口仍停在全屏/置顶，遮罩没了但界面还霸屏。
+        // 与手动点「稍后」走同一条路径（还原窗口 + 收起所有界面）。
+        void reminderDismiss();
       }, p.auto_dismiss_secs * 1000);
     }
   }
