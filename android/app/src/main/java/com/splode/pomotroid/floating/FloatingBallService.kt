@@ -3,12 +3,20 @@ package com.splode.pomotroid.floating
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.hardware.display.DisplayManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.util.DisplayMetrics
+import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -86,6 +94,44 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
     private var view: ComposeView? = null
     private var params: WindowManager.LayoutParams? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    /**
+     * 监听真实显示变化。
+     *
+     * 为什么需要这个：悬浮球覆盖在别的应用之上，用户在看视频时转横屏，
+     * 我们进程的 `Configuration` 完全不会更新 —— `Service.onConfigurationChanged`
+     * 也不会被调用。唯一可靠的通知源是 `DisplayManager`。
+     */
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId != Display.DEFAULT_DISPLAY) return
+            scheduleRelayout()
+        }
+    }
+
+    /**
+     * 兜底：本进程 Configuration 变化（例如自己 Activity 旋转、分屏切换）时
+     * 也重新落位。Display 回调偶有延迟，两条路径互补。
+     */
+    private val configCallbacks = object : ComponentCallbacks {
+        override fun onConfigurationChanged(newConfig: Configuration) = scheduleRelayout()
+        @Deprecated("Deprecated in Java")
+        override fun onLowMemory() = Unit
+    }
+
+    /**
+     * 多次回调合并成一次重排：旋转过程中系统会连发多个事件，
+     * 立即重排会抢在系统完成尺寸切换前算出旧的边界。
+     */
+    private fun scheduleRelayout() {
+        mainHandler.removeCallbacks(relayoutRunnable)
+        mainHandler.postDelayed(relayoutRunnable, 120)
+    }
+
+    private val relayoutRunnable = Runnable { runCatching { relayout() } }
 
     private var state by mutableStateOf(TimerState())
     private var opacity by mutableStateOf(0.9f)
@@ -98,6 +144,86 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
     /** 折叠时贴靠的边：-1 左，1 右。 */
     private var collapsedSide by mutableStateOf(-1)
 
+    /**
+     * 实时屏幕几何。
+     *
+     * 关键：悬浮球覆盖在**别的应用**之上。用户在看视频 App 里转横屏时，
+     * 我们进程的 `Configuration` 不会跟着变（只有自己的前台 Activity 旋转才会），
+     * 所以 `resources.displayMetrics` 会一直停留在旋转前的值 —— 贴边坐标全错，
+     * 表现为「横屏时只能上下贴边」「转竖屏后球跑丢」。
+     *
+     * 必须从当前**显示**（default display）现取，它反映了设备真实方向。
+     */
+    private fun screenSize(): Pair<Int, Int> {
+        val dm = DisplayMetrics()
+        val display = currentDisplay()
+        if (display != null) {
+            @Suppress("DEPRECATION")
+            display.getRealMetrics(dm)
+        } else {
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(dm)
+        }
+        return dm.widthPixels to dm.heightPixels
+    }
+
+    private fun currentDisplay(): Display? {
+        val displayManager = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        return displayManager?.getDisplay(Display.DEFAULT_DISPLAY)
+    }
+
+    /**
+     * 状态栏 / 导航栏 / 刘海等系统装饰占用的内缩区域。
+     *
+     * 悬浮窗用 `FLAG_LAYOUT_NO_LIMITS` 可以画到状态栏下面，但「贴边」应该是
+     * 贴到**可用区域**的边，否则球会被状态栏或手势条压住一半。
+     */
+    private fun safeInsets(): Rect {
+        val out = Rect()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // Service 上下文不一定是 visual context，某些机型上会抛异常或返回
+            // 空数据，失败时退回真实屏幕尺寸。
+            val metrics = runCatching {
+                val b = wm.currentWindowMetrics.bounds
+                val i = wm.currentWindowMetrics.windowInsets
+                    .getInsetsIgnoringVisibility(
+                        android.view.WindowInsets.Type.systemBars() or
+                            android.view.WindowInsets.Type.displayCutout()
+                    )
+                Rect(i.left, i.top, b.width() - i.right, b.height() - i.bottom)
+            }.getOrNull()
+            if (metrics != null && metrics.width() > 0 && metrics.height() > 0) {
+                return metrics
+            }
+        }
+        @Suppress("DEPRECATION")
+        val display = currentDisplay() ?: wm.defaultDisplay
+        val dm = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        display.getRealMetrics(dm)
+        // 老系统 / 取不到 insets 时退回整屏
+        out.set(0, 0, dm.widthPixels, dm.heightPixels)
+        return out
+    }
+
+    /**
+     * 悬浮窗坐标的**参考系**。
+     *
+     * `FLAG_LAYOUT_NO_LIMITS` 下 `LayoutParams.x/y` 仍然相对窗口的 parent frame，
+     * 而 parent frame 已经是扣掉状态栏/导航栏后的可用区域。也就是说系统已经
+     * 帮我们减过一次 insets，再减一次会让球被推到屏幕外（表现为「球跑丢」）。
+     *
+     * 横屏时 parent 变成 `[128,63][2400,1017]` 这种，所以这里必须按
+     * **当前方向**的可用尺寸算，不能沿用竖屏的整屏值。
+     */
+    private fun layoutBounds(): Rect {
+        val (sw, sh) = screenSize()
+        val insets = safeInsets()
+        val w = insets.width().takeIf { it > 0 } ?: sw
+        val h = insets.height().takeIf { it > 0 } ?: sh
+        return Rect(0, 0, w, h)
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -107,6 +233,12 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         startForegroundCompat(buildNotification())
         addBall()
+
+        // 旋转/分屏后重新落位。悬浮球在别人的应用上，本进程 Configuration
+        // 不会更新，必须直接监听 Display。
+        (getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)
+            ?.registerDisplayListener(displayListener, mainHandler)
+        registerComponentCallbacks(configCallbacks)
 
         val app = applicationContext as PomotroidApp
         scope.launch {
@@ -124,6 +256,12 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
 
     override fun onDestroy() {
         scope.cancel()
+        mainHandler.removeCallbacks(relayoutRunnable)
+        runCatching {
+            (getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)
+                ?.unregisterDisplayListener(displayListener)
+        }
+        runCatching { unregisterComponentCallbacks(configCallbacks) }
         view?.let { runCatching { wm.removeView(it) } }
         view = null
         lifecycleRegistry.currentState = Lifecycle.State.DESTROYED
@@ -132,6 +270,8 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
 
     private fun addBall() {
         val sizePx = dp(ballSize)
+        val bounds = layoutBounds()
+        val margin = dp(4)
         val p = WindowManager.LayoutParams(
             sizePx,
             sizePx,
@@ -144,8 +284,10 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 24
-            y = 240
+            // 初始位置按可用区域算，横屏启动时也不会偏出去
+            x = margin
+            y = (bounds.height() / 4)
+                .coerceAtMost((bounds.height() - sizePx - margin).coerceAtLeast(margin))
         }
         params = p
 
@@ -177,11 +319,8 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
         val v = view ?: return
         val p = params ?: return
         if (collapsed) {
-            // 折叠态窗口是窄横条，尺寸由折叠逻辑决定，这里只同步高度
-            val h = dp(ballSize)
-            if (p.height == h) return
-            p.height = h
-            runCatching { wm.updateViewLayout(v, p) }
+            // 折叠态窗口是窄横条，尺寸由 relayout 统一决定
+            relayout()
             return
         }
         val px = dp(ballSize)
@@ -189,6 +328,8 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
         p.width = px
         p.height = px
         runCatching { wm.updateViewLayout(v, p) }
+        // 尺寸变化后可能超出可用区域，重新夹一次
+        relayout()
     }
 
     /**
@@ -378,8 +519,7 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
         }
 
         // 弹在球旁边，避免超出屏幕
-        val screenW = resources.displayMetrics.widthPixels
-        val screenH = resources.displayMetrics.heightPixels
+        val (screenW, screenH) = screenSize()
         val loc = IntArray(2)
         anchor.getLocationOnScreen(loc)
         val pw = dp(196)
@@ -388,7 +528,7 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
         } else {
             (loc[0] - pw - dp(8)).coerceAtLeast(0)
         }
-        val y = loc[1].coerceIn(0, (screenH / 2).coerceAtLeast(0))
+        val y = loc[1].coerceIn(0, (screenH - dp(220)).coerceAtLeast(0))
         runCatching { popup.showAtLocation(anchor, Gravity.NO_GRAVITY, x, y) }
     }
 
@@ -399,29 +539,37 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
      * 松手后的落位：
      * - 球心落在屏幕左右各 15% 的「吸附区」内 → 缩略为该侧的竖向横条；
      * - 否则完全留在屏幕内，保持用户拖到的位置。
+     *
+     * 坐标一律基于**当前方向的可用区域**（[layoutBounds]），因此横竖屏切换后
+     * 仍然贴到当前方向的正确边上。
      */
     private fun settleAfterDrag() {
         val v = view ?: return
         val p = params ?: return
-        val screenW = resources.displayMetrics.widthPixels
-        val screenH = resources.displayMetrics.heightPixels
+        val bounds = layoutBounds()
         val sizePx = dp(ballSize)
         val margin = dp(4)
 
-        // 纵向始终夹在屏幕内，避免拖出可视区
-        p.y = p.y.coerceIn(margin, (screenH - sizePx - margin).coerceAtLeast(margin))
+        // 纵向始终夹在可用区域内，避免拖出可视区或被状态栏压住
+        p.y = p.y.coerceIn(
+            margin,
+            (bounds.bottom - sizePx - margin).coerceAtLeast(margin),
+        )
 
         val centerX = p.x + p.width / 2
-        val edgeZone = (screenW * 0.15f).toInt()
+        val edgeZone = (bounds.width() * 0.15f).toInt()
 
         when {
             centerX < edgeZone -> collapseTo(-1)
-            centerX > screenW - edgeZone -> collapseTo(1)
+            centerX > bounds.width() - edgeZone -> collapseTo(1)
             else -> {
                 // 中间区域：完全可见，不折叠
                 p.width = sizePx
                 p.height = sizePx
-                p.x = p.x.coerceIn(margin, (screenW - sizePx - margin).coerceAtLeast(margin))
+                p.x = p.x.coerceIn(
+                    margin,
+                    (bounds.width() - sizePx - margin).coerceAtLeast(margin),
+                )
                 collapsed = false
                 runCatching { wm.updateViewLayout(v, p) }
             }
@@ -435,15 +583,22 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
     private fun collapseTo(side: Int) {
         val v = view ?: return
         val p = params ?: return
-        val screenW = resources.displayMetrics.widthPixels
-        val screenH = resources.displayMetrics.heightPixels
+        val bounds = layoutBounds()
         val sizePx = dp(ballSize)
         val barW = dp(collapsedBarWidthDp)
+        val margin = dp(4)
+
+        // 横屏时可用高度只有竖屏的一半左右，球本身可能比它高，
+        // 这里把横条高度夹进可用区域，避免上下被裁掉。
+        val barH = sizePx.coerceAtMost((bounds.height() - margin * 2).coerceAtLeast(dp(48)))
 
         p.width = barW
-        p.height = sizePx
-        p.y = p.y.coerceIn(dp(4), (screenH - sizePx - dp(4)).coerceAtLeast(dp(4)))
-        p.x = if (side < 0) 0 else screenW - barW
+        p.height = barH
+        p.y = p.y.coerceIn(
+            margin,
+            (bounds.height() - barH - margin).coerceAtLeast(margin),
+        )
+        p.x = if (side < 0) 0 else bounds.width() - barW
         collapsedSide = side
         collapsed = true
         runCatching { wm.updateViewLayout(v, p) }
@@ -467,15 +622,60 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
     private fun expand() {
         val v = view ?: return
         val p = params ?: return
-        val screenW = resources.displayMetrics.widthPixels
+        val bounds = layoutBounds()
         val sizePx = dp(ballSize)
         val margin = dp(8)
 
         val wasLeft = collapsedSide < 0
         p.width = sizePx
         p.height = sizePx
-        p.x = if (wasLeft) margin else screenW - sizePx - margin
+        p.x = if (wasLeft) margin else bounds.width() - sizePx - margin
         collapsed = false
+        runCatching { wm.updateViewLayout(v, p) }
+    }
+
+    /**
+     * 屏幕方向/尺寸变化后重新落位。
+     *
+     * 悬浮球是覆盖在别人应用上的，用户在看视频时转横屏我们收不到任何回调
+     * （本进程 Configuration 不变），因此主要靠 [DisplayListener] 触发。
+     * 这里保证：
+     * - 折叠态永远重新贴到**当前**方向的正确边（横屏也能左右贴边）；
+     * - 展开态夹回可用区域内，不会跑到屏幕外而「消失」。
+     */
+    private fun relayout() {
+        val v = view ?: return
+        val p = params ?: return
+        val bounds = layoutBounds()
+        val sizePx = dp(ballSize)
+        val margin = dp(4)
+
+        if (collapsed) {
+            val barW = dp(collapsedBarWidthDp)
+            // 横屏可用高度变矮时同样要夹，否则横条会伸出上下边界
+            val barH = sizePx.coerceAtMost(
+                (bounds.height() - margin * 2).coerceAtLeast(dp(48))
+            )
+            p.width = barW
+            p.height = barH
+            p.x = if (collapsedSide < 0) 0 else bounds.width() - barW
+            p.y = p.y.coerceIn(
+                margin,
+                (bounds.height() - barH - margin).coerceAtLeast(margin),
+            )
+        } else {
+            p.width = sizePx
+            p.height = sizePx
+            // 球宽度可能因方向变化而改变，先夹回再用「贴边优先」逻辑复位
+            p.x = p.x.coerceIn(
+                margin,
+                (bounds.width() - sizePx - margin).coerceAtLeast(margin),
+            )
+            p.y = p.y.coerceIn(
+                margin,
+                (bounds.height() - sizePx - margin).coerceAtLeast(margin),
+            )
+        }
         runCatching { wm.updateViewLayout(v, p) }
     }
 
