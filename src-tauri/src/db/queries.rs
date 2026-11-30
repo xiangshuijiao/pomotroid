@@ -231,6 +231,11 @@ pub struct RangeStats {
     pub by_hour: Vec<u32>,
     /// 每天完成的番茄数，只包含有记录的日子
     pub days: Vec<DayStat>,
+    /// 历史单日最高完成数（全量数据，与区间无关）。
+    ///
+    /// 前端用它作为柱状图的统一高度基准，避免「1 个番茄」和「17 个番茄」
+    /// 都被拉满到同一高度、左右切周期时高度毫无变化。
+    pub peak_day_rounds: u32,
 }
 
 /// 查询 `[start, end]`（含两端，`YYYY-MM-DD`）区间的统计。
@@ -298,12 +303,25 @@ pub fn get_range_stats(conn: &Connection, start: &str, end: &str) -> Result<Rang
         rows
     };
 
+    // 历史单日最高完成数：作为柱状图的统一高度基准（与当前区间无关）
+    let peak_day_rounds: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(cnt), 0) FROM (
+             SELECT COUNT(*) AS cnt
+             FROM sessions
+             WHERE round_type = 'work' AND completed = 1
+             GROUP BY date(started_at, 'unixepoch', 'localtime')
+         )",
+        [],
+        |r| r.get(0),
+    )?;
+
     Ok(RangeStats {
         rounds: rounds as u32,
         focus_mins: ((focus_secs + 30) / 60) as u32,
         started: started as u32,
         by_hour,
         days,
+        peak_day_rounds: peak_day_rounds as u32,
     })
 }
 
@@ -531,6 +549,38 @@ mod tests {
         complete_session(&conn3, id3, true).unwrap();
         let stats3 = get_daily_stats(&conn3).unwrap();
         assert_eq!(stats3.focus_mins, 25, "1500 s should be exactly 25 min");
+    }
+    #[test]
+    fn range_stats_peak_day_rounds_is_global() {
+        let conn = setup();
+
+        // 记录今天的 2 个番茄
+        let today: String = conn
+            .query_row("SELECT date('now', 'localtime')", [], |r| r.get(0))
+            .unwrap();
+        for _ in 0..2 {
+            let id = insert_session(&conn, "work", 1500).unwrap();
+            complete_session(&conn, id, true).unwrap();
+        }
+
+        let stats = get_range_stats(&conn, &today, &today).unwrap();
+        assert_eq!(stats.rounds, 2);
+        assert_eq!(
+            stats.peak_day_rounds, 2,
+            "peak_day_rounds 必须是全局单日最高，用作柱高统一基准"
+        );
+
+        // 空区间仍返回全局峰值，保证切换周期时柱高基准不变
+        let empty = get_range_stats(&conn, "1990-01-01", "1990-01-02").unwrap();
+        assert_eq!(empty.rounds, 0);
+        assert_eq!(empty.peak_day_rounds, 2, "空区间也要返回全局峰值");
+    }
+
+    #[test]
+    fn range_stats_peak_day_rounds_zero_when_no_data() {
+        let conn = setup();
+        let stats = get_range_stats(&conn, "2024-01-01", "2024-12-31").unwrap();
+        assert_eq!(stats.peak_day_rounds, 0);
     }
 
     #[test]

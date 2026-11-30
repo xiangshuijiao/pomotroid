@@ -158,4 +158,6 @@ export interface RangeStats {
   started: number;
   by_hour: number[]; // 24 entries
   days: DayStat[];
+  /** 历史单日最高完成数，用作柱状图统一高度基准。 */
+  peak_day_rounds: number;
 }

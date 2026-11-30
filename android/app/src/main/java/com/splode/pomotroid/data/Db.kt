@@ -139,6 +139,8 @@ class Db(context: Context) : SQLiteOpenHelper(context, NAME, null, VERSION) {
         val started: Int,
         val hourly: IntArray,
         val days: List<DayStat>,
+        /** 历史单日最高完成数（全量，与区间无关），用作柱状图统一高度基准。 */
+        val peakDayRounds: Int = 1,
     )
 
     fun rangeStats(start: String, end: String): RangeStat {
@@ -192,7 +194,17 @@ class Db(context: Context) : SQLiteOpenHelper(context, NAME, null, VERSION) {
             while (c.moveToNext()) days.add(DayStat(c.getString(0), c.getInt(1)))
         }
 
-        return RangeStat(rounds, focusSecs, started, hourly, days)
+        // 历史单日最高完成数：柱状图的统一高度基准（与当前区间无关）
+        val peak = readableDatabase.rawQuery(
+            """SELECT COALESCE(MAX(cnt), 0) FROM (
+                   SELECT COUNT(*) AS cnt FROM sessions
+                    WHERE round_type = 'work' AND completed = 1
+                    GROUP BY date(started_at, 'unixepoch', 'localtime')
+               )""",
+            null,
+        ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
+        return RangeStat(rounds, focusSecs, started, hourly, days, peak)
     }
 
     fun today(): TodayStat {

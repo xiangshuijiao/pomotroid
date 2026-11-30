@@ -600,8 +600,15 @@ pub async fn workday_today(db: State<'_, DbState>) -> Result<serde_json::Value, 
 /// 设置临时跳过提醒的截止时间。
 ///
 /// `minutes` 为 0 表示取消跳过；上限 24 小时（1440 分钟）。
+///
+/// 必须同时更新内存中的 `SettingsState`：强提醒的定时线程与 `is_quiet_now()`
+/// 读的是这份缓存，只写数据库会导致「已跳过但 10 分钟后照样弹窗」。
 #[tauri::command]
-pub fn quiet_snooze(db: State<'_, DbState>, minutes: u32) -> Result<i64, String> {
+pub fn quiet_snooze(
+    db: State<'_, DbState>,
+    settings_state: State<'_, crate::settings::SettingsState>,
+    minutes: u32,
+) -> Result<i64, String> {
     let minutes = minutes.min(1440);
     let until = if minutes == 0 {
         0
@@ -612,9 +619,16 @@ pub fn quiet_snooze(db: State<'_, DbState>, minutes: u32) -> Result<i64, String>
             .unwrap_or(0)
             + minutes as i64 * 60
     };
-    let conn = db.lock().map_err(|e| e.to_string())?;
-    settings::save_setting(&conn, "quiet_snooze_until", &until.to_string())
-        .map_err(|e| e.to_string())?;
+    {
+        let conn = db.lock().map_err(|e| e.to_string())?;
+        settings::save_setting(&conn, "quiet_snooze_until", &until.to_string())
+            .map_err(|e| e.to_string())?;
+    }
+    // 立刻同步到内存缓存，让正在运行的提醒线程读到新值
+    if let Ok(mut cache) = settings_state.lock() {
+        cache.quiet_snooze_until = until;
+    }
+    log::info!("[reminder] 临时跳过至 {until}（{minutes} 分钟）");
     Ok(until)
 }
 

@@ -66,6 +66,9 @@ fun StatsScreen(
     val firstYear = remember(heatmap) {
         heatmap.firstOrNull()?.date?.take(4)?.toIntOrNull() ?: currentYear
     }
+    // 始终保留至少 1 年回看窗口。否则只有今年数据时两个箭头都会被禁用，
+    // 用户会以为「点击没反应」；但也别放出 5 年空白年份。
+    val minYear = remember(firstYear, currentYear) { minOf(firstYear, currentYear - 1) }
 
     LaunchedEffect(period, anchor.time) {
         loading = true
@@ -156,26 +159,20 @@ fun StatsScreen(
                         color = c.foreground,
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = { if (year > firstYear) year-- },
-                            enabled = year > firstYear,
-                        ) {
-                            Icon(
-                                Icons.Default.ChevronLeft,
-                                "上一年",
-                                tint = if (year > firstYear) c.foreground else c.foreground.copy(alpha = 0.25f),
-                            )
-                        }
-                        IconButton(
-                            onClick = { if (year < currentYear) year++ },
+                        // 用 surface + clickable 而不是 IconButton：IconButton 自带
+                        // 48dp 最小触摸区与 ripple 内边距，在窄卡片里容易点不中。
+                        YearNavButton(
+                            enabled = year > minYear,
+                            onClick = { year -= 1 },
+                            icon = Icons.Default.ChevronLeft,
+                            label = "上一年",
+                        )
+                        YearNavButton(
                             enabled = year < currentYear,
-                        ) {
-                            Icon(
-                                Icons.Default.ChevronRight,
-                                "下一年",
-                                tint = if (year < currentYear) c.foreground else c.foreground.copy(alpha = 0.25f),
-                            )
-                        }
+                            onClick = { year += 1 },
+                            icon = Icons.Default.ChevronRight,
+                            label = "下一年",
+                        )
                     }
                 }
 
@@ -344,74 +341,124 @@ private fun PeriodBars(
     accent: androidx.compose.ui.graphics.Color,
     track: androidx.compose.ui.graphics.Color,
 ) {
+    val c = themeColors
     val values: List<Int>
     val labels: List<String>
-    if (period == 0) {
-        values = stat.hourly.toList()
-        labels = values.indices.map { if (it % 6 == 0) "$it" else "" }
-    } else {
-        val byDate = stat.days.associate { it.date to it.rounds }
-        val (start, end) = periodRange(period, anchor)
-        val out = ArrayList<Int>()
-        val lab = ArrayList<String>()
-        val cur = Calendar.getInstance().apply {
-            val p = start.split("-")
-            set(p[0].toInt(), p[1].toInt() - 1, p[2].toInt())
+    when (period) {
+        0 -> {
+            values = stat.hourly.toList()
+            labels = values.indices.map { if (it % 6 == 0) "$it" else "" }
         }
-        val endCal = Calendar.getInstance().apply {
-            val p = end.split("-")
-            set(p[0].toInt(), p[1].toInt() - 1, p[2].toInt())
+        3 -> {
+            // 年视图按**月**聚合 12 根柱子。若按 365 天铺开会把每根压到
+            // 不足 1px，视觉上就是一片空白（用户反馈的「年分布啥都没有」）。
+            val byMonth = IntArray(12)
+            for (d in stat.days) {
+                val m = d.date.substring(5, 7).toIntOrNull() ?: continue
+                if (m in 1..12) byMonth[m - 1] += d.rounds
+            }
+            values = byMonth.toList()
+            // 12 个月标签在手机窄屏放不下，只标注奇数月，避免文字互相挤压
+            labels = (1..12).map { if (it % 2 == 1) "$it" else "" }
         }
-        while (!cur.after(endCal)) {
-            val ds = fmtDate(cur)
-            out.add(byDate[ds] ?: 0)
-            lab.add(
-                when (period) {
-                    1 -> listOf("一", "二", "三", "四", "五", "六", "日")[
-                        (cur.get(Calendar.DAY_OF_WEEK) + 5) % 7
-                    ]
-                    2 -> if (cur.get(Calendar.DAY_OF_MONTH) % 5 == 1)
-                        "${cur.get(Calendar.DAY_OF_MONTH)}" else ""
-                    else -> if (cur.get(Calendar.DAY_OF_MONTH) == 1)
-                        "${cur.get(Calendar.MONTH) + 1}" else ""
-                }
-            )
-            cur.add(Calendar.DAY_OF_MONTH, 1)
+        else -> {
+            val byDate = stat.days.associate { it.date to it.rounds }
+            val (start, end) = periodRange(period, anchor)
+            val out = ArrayList<Int>()
+            val lab = ArrayList<String>()
+            val cur = Calendar.getInstance().apply {
+                val p = start.split("-")
+                set(p[0].toInt(), p[1].toInt() - 1, p[2].toInt())
+            }
+            val endCal = Calendar.getInstance().apply {
+                val p = end.split("-")
+                set(p[0].toInt(), p[1].toInt() - 1, p[2].toInt())
+            }
+            while (!cur.after(endCal)) {
+                val ds = fmtDate(cur)
+                out.add(byDate[ds] ?: 0)
+                lab.add(
+                    when (period) {
+                        1 -> listOf("一", "二", "三", "四", "五", "六", "日")[
+                            (cur.get(Calendar.DAY_OF_WEEK) + 5) % 7
+                        ]
+                        else -> if (cur.get(Calendar.DAY_OF_MONTH) % 5 == 1)
+                            "${cur.get(Calendar.DAY_OF_MONTH)}" else ""
+                    }
+                )
+                cur.add(Calendar.DAY_OF_MONTH, 1)
+            }
+            values = out
+            labels = lab
         }
-        values = out
-        labels = lab
     }
 
-    val max = (values.maxOrNull() ?: 0).coerceAtLeast(1)
-    Row(
-        modifier = Modifier.fillMaxWidth().height(90.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.Bottom,
-    ) {
-        values.forEachIndexed { i, v ->
-            Column(
-                modifier = Modifier.weight(1f),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Bottom,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height((4 + (v.toFloat() / max) * 62).dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(if (v > 0) accent else track)
-                )
-                if (labels.getOrNull(i)?.isNotEmpty() == true) {
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        labels[i],
-                        fontSize = 7.sp,
-                        color = track.copy(alpha = 0.9f),
-                        maxLines = 1,
+    val max = (values.maxOrNull() ?: 0)
+        .coerceAtLeast(1)
+        .coerceAtLeast(stat.peakDayRounds)
+
+    Column {
+        Row(
+            modifier = Modifier.fillMaxWidth().height(90.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            values.forEachIndexed { i, v ->
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Bottom,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height((4 + (v.toFloat() / max) * 62).dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(if (v > 0) accent else track)
                     )
+                    if (labels.getOrNull(i)?.isNotEmpty() == true) {
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            labels[i],
+                            fontSize = 7.sp,
+                            color = track.copy(alpha = 0.9f),
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }
+        // 明确柱高基准，避免「为什么 1 个和 17 个一样高」的困惑
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "柱高统一按历史单日最高 $max 个番茄换算，灰色为未完成日",
+            fontSize = 9.sp,
+            color = c.foreground.copy(alpha = 0.45f),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun YearNavButton(
+    enabled: Boolean,
+    onClick: () -> Unit,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+) {
+    val c = themeColors
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            icon,
+            label,
+            tint = if (enabled) c.foreground else c.foreground.copy(alpha = 0.25f),
+        )
     }
 }
 

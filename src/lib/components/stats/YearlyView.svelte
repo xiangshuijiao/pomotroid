@@ -36,8 +36,18 @@
   // Earliest year with recorded sessions (determines how far back the user can navigate)
   const firstYear = $derived.by(() => {
     if (!heatmap || heatmap.entries.length === 0) return currentYear;
-    return Number(heatmap.entries[0].date.slice(0, 4));
+    const y = Number(heatmap.entries[0].date.slice(0, 4));
+    return Number.isFinite(y) ? y : currentYear;
   });
+
+  /**
+   * 允许回看到的最早年份。
+   *
+   * 若只有今年的数据，`firstYear === currentYear`，两个箭头都会被禁用
+   * （用户反馈的「左右箭头点了根本没反应」）。因此至少保留 1 年回看窗口，
+   * 又不至于让用户翻到一堆永远空白的年份。
+   */
+  const minYear = $derived(Math.min(firstYear, currentYear - 1));
 
   interface GridCell {
     date: string;
@@ -176,7 +186,7 @@
                 year -= 1;
                 tooltip = null;
               }}
-              disabled={selectedYear <= firstYear}
+              disabled={selectedYear <= minYear}
               aria-label={m.stats_prev_year()}
             >
               <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
@@ -354,6 +364,11 @@
     flex-direction: column;
     gap: 8px;
     align-items: flex-start;
+    /* 窗口变窄时允许横向滚动，避免右侧月份/格子被裁掉 */
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding-bottom: 4px;
   }
 
   /* ── Year navigation ─────────────────────────────────────── */

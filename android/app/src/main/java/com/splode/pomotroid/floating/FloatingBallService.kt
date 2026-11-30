@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.app.NotificationCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -205,6 +206,14 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
         var dragging = false
         var moved = false
         var wasCollapsedOnDown = false
+        val longPressTimeout = android.view.ViewConfiguration.getLongPressTimeout().toLong()
+        var longPressFired = false
+        val longPressRunnable = Runnable {
+            if (dragging && !moved) {
+                longPressFired = true
+                showBallMenu(v)
+            }
+        }
 
         v.setOnTouchListener { _, e ->
             val p = params ?: return@setOnTouchListener false
@@ -219,13 +228,18 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
                     startY = p.y
                     dragging = true
                     moved = false
+                    longPressFired = false
+                    v.postDelayed(longPressRunnable, longPressTimeout)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (!dragging) return@setOnTouchListener false
                     val dx = e.rawX - downRawX
                     val dy = e.rawY - downRawY
-                    if (!moved && (kotlin.math.abs(dx) > 8f || kotlin.math.abs(dy) > 8f)) moved = true
+                    if (!moved && (kotlin.math.abs(dx) > 8f || kotlin.math.abs(dy) > 8f)) {
+                        moved = true
+                        v.removeCallbacks(longPressRunnable)
+                    }
                     if (moved) {
                         p.x = startX + dx.toInt()
                         p.y = startY + dy.toInt()
@@ -234,7 +248,13 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
                     true
                 }
                 MotionEvent.ACTION_UP -> {
+                    v.removeCallbacks(longPressRunnable)
                     dragging = false
+                    if (longPressFired) {
+                        // 长按已弹菜单，这次抬手不再当作点击
+                        longPressFired = false
+                        return@setOnTouchListener true
+                    }
                     if (!moved) {
                         // 折叠状态下点击 → 只展开，不打开主界面
                         if (wasCollapsedOnDown) {
@@ -248,6 +268,7 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> {
+                    v.removeCallbacks(longPressRunnable)
                     dragging = false
                     true
                 }
@@ -255,6 +276,120 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
             }
         }
         v.setOnClickListener { openMain() }
+    }
+
+    /**
+     * 长按悬浮球弹出的功能菜单。
+     *
+     * 悬浮窗内不能使用 Dialog（会因 window token 类型不匹配崩溃），
+     * 因此用 PopupWindow 承载。
+     */
+    private fun showBallMenu(anchor: View) {
+        val app = applicationContext as? PomotroidApp ?: return
+        val items = mutableListOf<Pair<String, () -> Unit>>()
+
+        // 开始 / 暂停 / 继续 —— 最高频
+        val snap = app.timerEngine.state.value
+        val toggleLabel = when {
+            snap.isRunning -> "暂停计时"
+            snap.isPaused -> "继续计时"
+            else -> if (snap.roundType == RoundType.WORK) "开始专注" else "开始休息"
+        }
+        items += toggleLabel to {
+            if (snap.isRunning) app.timerEngine.pause() else app.timerEngine.start()
+        }
+
+        // 跳过当前阶段
+        items += "跳过本轮" to { app.timerEngine.skip() }
+        // 重置当前阶段
+        items += "重置本轮" to { app.timerEngine.reset() }
+        // 打开主界面
+        items += "打开主界面" to { openMain() }
+        // 历史统计
+        items += "历史统计" to {
+            startActivity(
+                Intent(this, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    putExtra(MainActivity.EXTRA_OPEN_TAB, MainActivity.TAB_STATS)
+                }
+            )
+        }
+        // 设置
+        items += "设置" to {
+            startActivity(
+                Intent(this, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    putExtra(MainActivity.EXTRA_OPEN_TAB, MainActivity.TAB_SETTINGS)
+                }
+            )
+        }
+        // 关闭悬浮球
+        items += "关闭悬浮球" to {
+            kotlinx.coroutines.runBlocking {
+                app.settingsStore.setBool("floating_ball_enabled", false)
+            }
+            stopSelf()
+        }
+
+        showPopup(anchor, items)
+    }
+
+    private fun showPopup(anchor: View, items: List<Pair<String, () -> Unit>>) {
+        val palette = com.splode.pomotroid.ui.theme.Themes.Dark.colors
+        val bgArgb = palette.background.toArgb()
+        val fgArgb = palette.foreground.toArgb()
+        val density = resources.displayMetrics.density
+        fun dp(v: Int) = (v * density).toInt()
+
+        val container = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setBackgroundColor(bgArgb)
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+        }
+
+        val popup = android.widget.PopupWindow(
+            container,
+            dp(196),
+            android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+            true,
+        ).apply {
+            isOutsideTouchable = true
+            setBackgroundDrawable(
+                android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT)
+            )
+            elevation = dp(10).toFloat()
+        }
+
+        items.forEach { (label, action) ->
+            val row = android.widget.TextView(this).apply {
+                text = label
+                setTextColor(fgArgb)
+                textSize = 14f
+                setPadding(dp(14), dp(11), dp(14), dp(11))
+                isClickable = true
+                setOnClickListener {
+                    popup.dismiss()
+                    runCatching { action() }
+                }
+            }
+            val rippleColor = android.content.res.ColorStateList.valueOf(0x33FFFFFF)
+            row.background = android.graphics.drawable.RippleDrawable(rippleColor, null, null)
+            container.addView(row)
+        }
+
+        // 弹在球旁边，避免超出屏幕
+        val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
+        val loc = IntArray(2)
+        anchor.getLocationOnScreen(loc)
+        val pw = dp(196)
+        val x = if (loc[0] + anchor.width + pw + dp(8) < screenW) {
+            loc[0] + anchor.width + dp(8)
+        } else {
+            (loc[0] - pw - dp(8)).coerceAtLeast(0)
+        }
+        val y = loc[1].coerceIn(0, (screenH / 2).coerceAtLeast(0))
+        runCatching { popup.showAtLocation(anchor, Gravity.NO_GRAVITY, x, y) }
     }
 
     /** 折叠横条的宽度（dp）。 */

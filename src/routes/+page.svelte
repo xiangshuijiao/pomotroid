@@ -4,7 +4,8 @@
   import Titlebar from '$lib/components/Titlebar.svelte';
   import Timer from '$lib/components/Timer.svelte';
   import ReminderOverlay from '$lib/components/ReminderOverlay.svelte';
-  import { getSettings, getThemes, onSettingsChanged, onThemesChanged } from '$lib/ipc';
+  import { getSettings, getThemes, onSettingsChanged, onThemesChanged, onNavigate } from '$lib/ipc';
+  import { openStatsWindow, openSettingsWindow } from '$lib/utils/windows';
   import { settings } from '$lib/stores/settings';
   import { applyTheme } from '$lib/stores/theme';
   import { resolveThemeName } from '$lib/utils/theme';
@@ -149,6 +150,11 @@
           const current =
             updated.find((t) => t.name === resolveThemeName($settings, dark)) ?? updated[0];
           if (current) applyTheme(current);
+        }),
+        // 托盘右键菜单「查看历史统计」
+        await onNavigate((target) => {
+          if (target === 'stats') void openStatsWindow();
+          else if (target === 'settings') void openSettingsWindow();
         })
       );
     })();

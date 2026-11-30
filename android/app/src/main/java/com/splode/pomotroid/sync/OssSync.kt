@@ -99,18 +99,31 @@ object OssSync {
         val enabled: Boolean = false,
         val intervalMins: Int = 10,
     ) {
+        // 用户常从网页/文档复制 AccessKey，容易带上换行或首尾空格。
+        // 换行混进 Authorization 头会直接导致 "Unexpected char 0x0a in header value"。
+        val keyId: String get() = accessKeyId.sanitize()
+        val keySecret: String get() = accessKeySecret.sanitize()
+        val bucketName: String get() = bucket.sanitize()
+
         val isConfigured: Boolean
-            get() = accessKeyId.isNotBlank() && accessKeySecret.isNotBlank() && bucket.isNotBlank()
+            get() = keyId.isNotEmpty() && keySecret.isNotEmpty() && bucketName.isNotEmpty()
 
         val host: String
-            get() = endpoint.trim()
+            get() = endpoint.sanitize()
                 .removePrefix("https://")
                 .removePrefix("http://")
                 .trimEnd('/')
                 .ifEmpty { DEFAULT_ENDPOINT }
 
-        fun urlFor(key: String) = "https://${bucket.trim()}.$host/$key"
+        fun urlFor(key: String) = "https://${bucketName}.$host/$key"
+
+        /** 供签名与请求头使用：已去除所有空白与控制字符。 */
+        fun authHeader(auth: String) = "OSS $keyId:$auth"
     }
+
+    /** 去掉所有空白字符（含首尾空格、\r、\n、制表符）与不可见控制字符。 */
+    private fun String.sanitize(): String =
+        filterNot { it.isWhitespace() || it.code < 0x20 || it.code == 0x7f }
 
     data class Result(
         val pushed: Int,
@@ -328,14 +341,14 @@ object OssSync {
 
     private fun open(cfg: Config, key: String, method: String, contentType: String = ""): HttpURLConnection {
         val date = rfc1123(System.currentTimeMillis())
-        val resource = "/${cfg.bucket.trim()}/$key"
-        val auth = sign(cfg.accessKeySecret, method, contentType, date, resource)
+        val resource = "/${cfg.bucketName}/$key"
+        val auth = sign(cfg.keySecret, method, contentType, date, resource)
         val conn = URL(cfg.urlFor(key)).openConnection() as HttpURLConnection
         conn.requestMethod = method
         conn.connectTimeout = 20_000
         conn.readTimeout = 30_000
         conn.setRequestProperty("Date", date)
-        conn.setRequestProperty("Authorization", "OSS ${cfg.accessKeyId}:$auth")
+        conn.setRequestProperty("Authorization", cfg.authHeader(auth))
         if (contentType.isNotEmpty()) conn.setRequestProperty("Content-Type", contentType)
         return conn
     }

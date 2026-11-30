@@ -33,14 +33,22 @@ class ReminderReceiver : BroadcastReceiver() {
             return
         }
 
-        // 静默时段 / 临时跳过：不弹窗，但仍继续排下一次
+        // 静默时段 / 临时跳过：不弹窗，且把下一次提醒直接排到静默结束后，
+        // 避免静默期内每 N 分钟空转一次闹钟（耗电且无意义）。
         if (ReminderScheduler.isQuietNow(context, settings)) {
-            ReminderScheduler.scheduleNext(
-                context,
-                settings,
-                ReminderScheduler.popupCount(context) + 1,
-                ReminderScheduler.workEndedAt(context),
-            )
+            val nowMs = System.currentTimeMillis()
+            val snoozeUntilMs = settings.quietSnoozeUntil * 1000L
+            // 有临时跳过时按跳过结束时间排；否则（仅静默时段）按正常间隔继续
+            if (settings.quietSnoozeUntil > 0 && snoozeUntilMs > nowMs) {
+                ReminderScheduler.rescheduleAfterSnooze(context, settings)
+            } else {
+                ReminderScheduler.scheduleNext(
+                    context,
+                    settings,
+                    ReminderScheduler.popupCount(context) + 1,
+                    ReminderScheduler.workEndedAt(context),
+                )
+            }
             return
         }
 

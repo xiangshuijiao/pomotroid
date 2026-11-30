@@ -230,6 +230,10 @@ export const onThemesChanged = (cb: (themes: Theme[]) => void): Promise<Unlisten
 export const onSessionsCleared = (cb: () => void): Promise<UnlistenFn> =>
   listen<void>('sessions:cleared', () => cb());
 
+/** 托盘/悬浮球等原生入口请求前端切换页面（如 "stats"）。 */
+export const onNavigate = (cb: (target: string) => void): Promise<UnlistenFn> =>
+  listen<string>('navigate', (e) => cb(e.payload));
+
 export const onReminderShow = (cb: (payload: ReminderPayload) => void): Promise<UnlistenFn> =>
   listen<ReminderPayload>('reminder:show', (e) => cb(e.payload));
 

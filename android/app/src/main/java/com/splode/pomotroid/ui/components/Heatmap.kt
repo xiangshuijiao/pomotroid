@@ -1,7 +1,6 @@
 package com.splode.pomotroid.ui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,15 +17,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -36,14 +31,14 @@ import com.splode.pomotroid.ui.theme.themeColors
 import java.util.Calendar
 
 /**
- * GitHub 贡献图风格的年视图热力图。
+ * GitHub 贡献图风格的年视图热力图（横向）。
  *
- * 手机上横向 53 列放不下，改为**竖排**布局：每周一行（7 格），
- * 采用 GitHub 贡献图风格的**横向**布局：每周一列（7 格），
- * 月份标签在顶部，星期标签在左侧。
+ * 布局要点（之前「横轴纵轴和图上不一致」的根因）：
+ * 旧实现把「月份标签 + 7 天」塞进同一个每周 Column 里，而月份文字（如「10月」）
+ * 远宽于 12dp 的格子，会把那一列撑宽，导致后续列相对左侧星期标签逐列错位。
  *
- * 手机上 53 列无法在一屏内看清，因此格子用固定尺寸并支持横向滚动，
- * 启动时自动滚动到当前周附近，避免用户手动找。
+ * 现在改为**按星期分行**：顶部月份标签单独一行、宽度按该月实际跨越的周数计算，
+ * 下面 7 行每行的格子宽度完全一致，因此纵轴与横轴必然对齐。
  */
 @Composable
 fun Heatmap(
@@ -55,10 +50,14 @@ fun Heatmap(
     val byDate = remember(entries) { entries.associate { it.date to it.count } }
 
     val grid = remember(year, byDate) { buildGrid(year, byDate) }
+    val weekCount = grid.weekCount
+
     val gap = 3.dp
-    val cell = 12.dp
-    val dowLabelWidth = 18.dp
+    val cell = 13.dp
+    val stride = cell + gap
+    val dowLabelWidth = 16.dp
     val monthLabelHeight = 14.dp
+
     val scrollState = rememberScrollState()
 
     // 当前周所在的列索引，用于自动滚动定位
@@ -69,26 +68,24 @@ fun Heatmap(
             cal.get(Calendar.MONTH) + 1,
             cal.get(Calendar.DAY_OF_MONTH),
         )
-        grid.weeks.indexOfFirst { week -> week.any { it.date == todayStr } }
+        grid.columns.indexOfFirst { col -> col.any { it.date == todayStr } }
     }
-    val stridePx = with(LocalDensity.current) { (cell + gap).toPx() }
+    val stridePx = with(LocalDensity.current) { stride.toPx() }
     LaunchedEffect(year, todayWeek, stridePx) {
         if (todayWeek >= 0) {
             // 让当前周落在可视区偏右位置，左侧留出上下文
-            val target = (todayWeek * stridePx - stridePx * 8).toInt().coerceAtLeast(0)
+            val target = (todayWeek * stridePx - stridePx * 6).toInt().coerceAtLeast(0)
             scrollState.scrollTo(target)
         } else {
             scrollState.scrollTo(0)
         }
     }
 
-    var tooltip by remember { mutableStateOf<Pair<String, Int>?>(null) }
-
     Column(modifier = modifier) {
         Row {
-            // 左侧固定的星期标签列（顶部留出月份标签高度）
+            // 左侧固定星期标签列
             Column(modifier = Modifier.width(dowLabelWidth)) {
-                Spacer(Modifier.height(monthLabelHeight + 3.dp))
+                Spacer(Modifier.height(monthLabelHeight))
                 for (dow in 0 until 7) {
                     Box(
                         modifier = Modifier.height(cell),
@@ -101,6 +98,7 @@ fun Heatmap(
                                 fontSize = 8.sp,
                                 color = c.foreground.copy(alpha = 0.5f),
                                 maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }
@@ -108,36 +106,40 @@ fun Heatmap(
                 }
             }
 
-            // 右侧可横向滚动的网格：每周一列
-            Row(
+            Spacer(Modifier.width(2.dp))
+
+            // 右侧：整块横向滚动
+            Column(
                 modifier = Modifier
                     .weight(1f)
                     .horizontalScroll(scrollState),
-                horizontalArrangement = Arrangement.spacedBy(gap),
             ) {
-                grid.weeks.forEachIndexed { weekIndex, week ->
-                    val monthLabel = grid.months.firstOrNull { it.first == weekIndex }?.second
-                    Column {
-                        // 月份标签（固定高度，保证所有列对齐）
+                // 月份标签行：宽度按该月跨越的周数分配，与下面格子严格对齐
+                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    grid.monthSpans.forEach { span ->
                         Box(
-                            modifier = Modifier.height(monthLabelHeight),
+                            modifier = Modifier
+                                .width(stride * span.weeks - gap)
+                                .height(monthLabelHeight),
                             contentAlignment = Alignment.BottomStart,
                         ) {
-                            if (monthLabel != null) {
-                                Text(
-                                    text = monthLabel,
-                                    fontSize = 8.sp,
-                                    color = c.foreground.copy(alpha = 0.55f),
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
+                            Text(
+                                text = span.label,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = c.foreground.copy(alpha = 0.6f),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                         }
-                        Spacer(Modifier.height(3.dp))
+                    }
+                }
 
-                        // 7 天
-                        for (dow in 0 until 7) {
-                            val day = week.getOrNull(dow)
+                // 7 行，每行 = 所有周在该星期上的切片
+                for (dow in 0 until 7) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        for (w in 0 until weekCount) {
+                            val day = grid.columns.getOrNull(w)?.getOrNull(dow)
                             if (day == null) {
                                 Box(modifier = Modifier.size(cell))
                             } else {
@@ -148,55 +150,36 @@ fun Heatmap(
                                         .background(
                                             levelColor(day.level, c.heat0, c.heat1, c.heat2, c.heat3)
                                         )
-                                        .pointerInput(day.date) {
-                                            detectTapGestures(
-                                                onTap = {
-                                                    tooltip =
-                                                        if (day.dimmed) null else day.date to day.count
-                                                }
-                                            )
-                                        }
                                 )
                             }
-                            if (dow < 6) Spacer(Modifier.height(gap))
                         }
                     }
+                    if (dow < 6) Spacer(Modifier.height(gap))
                 }
             }
         }
 
         Spacer(Modifier.height(10.dp))
 
-        // 图例 + 选中提示
+        // 图例
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            tooltip?.let { (date, count) ->
-                Text(
-                    text = "$date · $count 个番茄",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = c.foreground,
+            Text("少", fontSize = 9.sp, color = c.foreground.copy(alpha = 0.5f))
+            Spacer(Modifier.width(4.dp))
+            listOf(c.heat0, c.heat1, c.heat2, c.heat3).forEach {
+                Box(
+                    modifier = Modifier
+                        .padding(horizontal = 1.dp)
+                        .size(9.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(it)
                 )
-            } ?: Spacer(Modifier.width(1.dp))
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("少", fontSize = 9.sp, color = c.foreground.copy(alpha = 0.5f))
-                Spacer(Modifier.width(4.dp))
-                listOf(c.heat0, c.heat1, c.heat2, c.heat3).forEach {
-                    Box(
-                        modifier = Modifier
-                            .padding(horizontal = 1.dp)
-                            .size(9.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(it)
-                    )
-                }
-                Spacer(Modifier.width(4.dp))
-                Text("多", fontSize = 9.sp, color = c.foreground.copy(alpha = 0.5f))
             }
+            Spacer(Modifier.width(4.dp))
+            Text("多", fontSize = 9.sp, color = c.foreground.copy(alpha = 0.5f))
         }
     }
 }
@@ -208,6 +191,7 @@ private fun levelColor(level: Int, h0: Color, h1: Color, h2: Color, h3: Color): 
     else -> h0
 }
 
+/** 行号 0=周日 … 6=周六（与 Calendar.DAY_OF_WEEK - 1 一致）。 */
 private fun dowLabel(row: Int): String = when (row) {
     1 -> "一"
     3 -> "三"
@@ -217,9 +201,14 @@ private fun dowLabel(row: Int): String = when (row) {
 
 data class HeatCell(val date: String, val count: Int, val level: Int, val dimmed: Boolean)
 
+/** 月份标签：从第 startWeek 周开始，连续跨越 weeks 周。 */
+data class MonthSpan(val startWeek: Int, val weeks: Int, val label: String)
+
 data class HeatGrid(
-    val weeks: List<List<HeatCell>>,
-    val months: List<Pair<Int, String>>,
+    /** columns[week][dayOfWeek]，dayOfWeek 0=周日 */
+    val columns: List<List<HeatCell>>,
+    val monthSpans: List<MonthSpan>,
+    val weekCount: Int,
 )
 
 private val MONTH_NAMES = listOf(
@@ -256,10 +245,7 @@ fun buildGrid(year: Int, byDate: Map<String, Int>): HeatGrid {
         set(Calendar.MILLISECOND, 0)
     }.timeInMillis
 
-    val weeks = ArrayList<List<HeatCell>>(weekCount)
-    val months = ArrayList<Pair<Int, String>>()
-    var lastMonth = -1
-
+    val columns = ArrayList<List<HeatCell>>(weekCount)
     val cursor = Calendar.getInstance()
     cursor.timeInMillis = gridStart
 
@@ -273,19 +259,30 @@ fun buildGrid(year: Int, byDate: Map<String, Int>): HeatGrid {
             col.add(HeatCell(dateStr, count, level, dimmed))
             cursor.add(Calendar.DAY_OF_MONTH, 1)
         }
-
-        val firstOfWeek = Calendar.getInstance().apply {
-            timeInMillis = gridStart + w * msPerWeek
-        }
-        val month = firstOfWeek.get(Calendar.MONTH)
-        if (firstOfWeek.get(Calendar.YEAR) == year && month != lastMonth) {
-            months.add(w to MONTH_NAMES[month])
-            lastMonth = month
-        }
-        weeks.add(col)
+        columns.add(col)
     }
 
-    return HeatGrid(weeks, months)
+    // 月份跨度：从该月 1 号所在那一周开始，到下一个 1 号之前那一周结束
+    val monthSpans = ArrayList<MonthSpan>()
+    var spanStart = -1
+    var spanMonth = -1
+    for (w in 0 until weekCount) {
+        val firstOfWeek = Calendar.getInstance().apply { timeInMillis = gridStart + w * msPerWeek }
+        val inYear = firstOfWeek.get(Calendar.YEAR) == year
+        val month = firstOfWeek.get(Calendar.MONTH)
+        if (inYear && month != spanMonth) {
+            if (spanMonth >= 0 && spanStart >= 0) {
+                monthSpans.add(MonthSpan(spanStart, w - spanStart, MONTH_NAMES[spanMonth]))
+            }
+            spanMonth = month
+            spanStart = w
+        }
+    }
+    if (spanMonth >= 0 && spanStart >= 0 && spanStart < weekCount) {
+        monthSpans.add(MonthSpan(spanStart, weekCount - spanStart, MONTH_NAMES[spanMonth]))
+    }
+
+    return HeatGrid(columns, monthSpans, weekCount)
 }
 
 private fun fmtDate(cal: Calendar): String = "%04d-%02d-%02d".format(

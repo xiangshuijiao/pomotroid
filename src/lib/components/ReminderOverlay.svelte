@@ -24,6 +24,8 @@
   let now = $state(Date.now());
   let autoDismissTimer: ReturnType<typeof setTimeout> | null = null;
   let snoozeHours = $state(0);
+  /** 自定义静默时长（1-24 小时），与快捷按钮互补。 */
+  let customHours = $state(6);
   let snoozing = $state(false);
   let snoozeMessage = $state('');
 
@@ -32,7 +34,8 @@
     snoozing = true;
     snoozeHours = hours;
     try {
-      await quietSnooze(hours * 60);
+      // 注意：后端参数单位是**分钟**，上限 1440。
+      await quietSnooze(Math.round(hours * 60));
       snoozeMessage = `已静默 ${hours} 小时，期间不再弹提醒`;
       // 静默后立即收起当前提醒
       setTimeout(() => {
@@ -169,6 +172,29 @@
             </button>
           {/each}
         </div>
+
+        <!-- 自定义 1-24 小时，和手机端完全一致 -->
+        <div class="reminder-snooze-custom">
+          <input
+            class="reminder-snooze-range"
+            type="range"
+            min="1"
+            max="24"
+            step="1"
+            bind:value={customHours}
+            aria-label="自定义静默小时数"
+            disabled={snoozing}
+          />
+          <span class="reminder-snooze-value">{customHours} 小时</span>
+          <button
+            class="reminder-snooze-apply"
+            onclick={() => handleSnooze(customHours)}
+            disabled={snoozing}
+          >
+            确定
+          </button>
+        </div>
+
         {#if snoozeMessage}
           <p class="reminder-snooze-note">{snoozeMessage}</p>
         {/if}
@@ -354,6 +380,49 @@
   }
 
   .reminder-snooze-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  /* 自定义 1-24 小时静默 */
+  .reminder-snooze-custom {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    width: 100%;
+    max-width: 420px;
+    margin-top: 4px;
+  }
+
+  .reminder-snooze-range {
+    flex: 1;
+    accent-color: var(--color-focus-round);
+    cursor: pointer;
+  }
+
+  .reminder-snooze-value {
+    min-width: 56px;
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: var(--color-focus-round);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+
+  .reminder-snooze-apply {
+    padding: 7px 16px;
+    border: none;
+    border-radius: 16px;
+    background: var(--color-focus-round);
+    color: var(--color-background);
+    font-size: 0.8rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: opacity 0.15s;
+  }
+
+  .reminder-snooze-apply:disabled {
     opacity: 0.5;
     cursor: default;
   }

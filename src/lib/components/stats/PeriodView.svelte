@@ -116,13 +116,31 @@
     stats && stats.started > 0 ? Math.round((stats.rounds / stats.started) * 100) : null
   );
 
-  /** 柱状图数据：日视图按小时，其他按天。 */
+  /** 柱状图数据：日视图按小时，月视图按天，年视图按**月**。 */
   type Bar = { label: string; value: number; sub?: string };
   const bars: Bar[] = $derived.by(() => {
     if (!stats) return [] as Bar[];
     if (period === 'day') {
       return stats.by_hour.map((v, h) => ({ label: h % 6 === 0 ? String(h) : '', value: v }));
     }
+
+    // 年视图按 12 个月聚合。若按 365 天铺开，每根柱子不足 1px，
+    // 视觉上就是一片空白（用户反馈的「年分布啥都没有」）。
+    if (period === 'year') {
+      const byMonth = new Array(12).fill(0);
+      for (const d of stats.days) {
+        const mo = Number(d.date.slice(5, 7));
+        if (mo >= 1 && mo <= 12) byMonth[mo - 1] += d.rounds;
+      }
+      const loc = getLocale();
+      const monShort = new Intl.DateTimeFormat(loc, { month: 'short' });
+      return byMonth.map((v, i) => ({
+        label: monShort.format(new Date(2000, i, 1)),
+        value: v,
+        sub: `${i + 1} 月`,
+      }));
+    }
+
     const byDate = new Map(stats.days.map((d) => [d.date, d.rounds]));
     const out: Bar[] = [];
     const cur = parseDate(range.start);
@@ -130,21 +148,28 @@
     const loc = getLocale();
     const narrow = new Intl.DateTimeFormat(loc, { weekday: 'narrow' });
     const dayNum = new Intl.DateTimeFormat(loc, { day: 'numeric' });
-    const monShort = new Intl.DateTimeFormat(loc, { month: 'short' });
 
     while (cur <= end) {
       const ds = fmtDate(cur);
       let label = '';
       if (period === 'week') label = narrow.format(cur);
-      else if (period === 'month') label = cur.getDate() % 5 === 1 ? dayNum.format(cur) : '';
-      else label = cur.getDate() === 1 ? monShort.format(cur) : '';
+      else label = cur.getDate() % 5 === 1 ? dayNum.format(cur) : '';
       out.push({ label, value: byDate.get(ds) ?? 0, sub: ds });
       cur.setDate(cur.getDate() + 1);
     }
     return out;
   });
 
-  const maxBar = $derived(Math.max(1, ...bars.map((b) => b.value)));
+  /**
+   * 统一的柱高基准：始终取**全局最高**，而不是当前周期内的最高值。
+   *
+   * 否则「1 个番茄」和「17 个番茄」都会被拉满到同一高度，
+   * 左右切周期时高度完全没变化，图表失去可比性。
+   */
+  const localMax = $derived(Math.max(1, ...bars.map((b) => b.value)));
+  const globalMax = $derived(Math.max(1, stats?.peak_day_rounds ?? 1));
+  /** 柱高换算基准：统一到全局最高值，保证不同周期之间可直接比较。 */
+  const scaleMax = $derived(Math.max(localMax, globalMax));
   const hasData = $derived((stats?.rounds ?? 0) > 0);
 </script>
 
@@ -222,13 +247,15 @@
               <div
                 class="bar"
                 class:bar-empty={b.value === 0}
-                style="height: {Math.max(2, Math.round((b.value / maxBar) * 100))}%"
+                style="height: {Math.max(2, Math.round((b.value / scaleMax) * 100))}%"
               ></div>
               <span class="bar-label">{b.label}</span>
             </div>
           {/each}
         </div>
       </div>
+      <!-- 明确说明柱高基准，避免「为什么 1 个和 17 个一样高」的困惑 -->
+      <p class="chart-note">柱高统一按历史单日最高 {scaleMax} 个番茄换算，便于跨周期比较</p>
     {/if}
   </div>
 </div>
@@ -414,7 +441,16 @@
   }
 
   .bar-empty {
-    background: color-mix(in oklch, var(--color-foreground) 10%, var(--color-background));
+    /* 零值柱只保留一条极淡的基线，不再是一大块灰色，避免被误读成「有数据」 */
+    background: color-mix(in oklch, var(--color-foreground) 6%, var(--color-background));
+  }
+
+  .chart-note {
+    margin: 6px 0 0;
+    font-size: 0.62rem;
+    color: var(--color-foreground-darker);
+    text-align: center;
+    opacity: 0.75;
   }
 
   .bar-label {

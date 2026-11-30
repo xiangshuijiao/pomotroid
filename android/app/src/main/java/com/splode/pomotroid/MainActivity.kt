@@ -61,12 +61,22 @@ class MainActivity : ComponentActivity() {
     private val notifPermLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        // 悬浮球菜单再次点击「历史统计/设置」时，Activity 已存在，
+        // 需要把新的页签请求重新写回去（通过 recreate 最简单可靠）。
+        if (intent.hasExtra(EXTRA_OPEN_TAB)) recreate()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         val app = applicationContext as PomotroidApp
         TimerService.start(this)
         requestNotificationPermission()
+
+        var requestedTab by mutableIntStateOf(intent.getIntExtra(EXTRA_OPEN_TAB, -1))
 
         setContent {
             val settings by app.settings.collectAsState()
@@ -81,6 +91,8 @@ class MainActivity : ComponentActivity() {
                 MainScaffold(
                     settings = settings,
                     timerState = timerState,
+                    initialTab = requestedTab,
+                    onTabConsumed = { requestedTab = -1 },
                     onToggle = { app.timerEngine.toggle() },
                     onReset = {
                         app.timerEngine.reset()
@@ -124,12 +136,22 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    companion object {
+        /** 打开 App 时直接切到指定页签（0=计时 1=统计 2=设置）。 */
+        const val EXTRA_OPEN_TAB = "open_tab"
+        const val TAB_TIMER = 0
+        const val TAB_STATS = 1
+        const val TAB_SETTINGS = 2
+    }
 }
 
 @Composable
 private fun MainScaffold(
     settings: Settings,
     timerState: com.splode.pomotroid.timer.TimerState,
+    initialTab: Int = -1,
+    onTabConsumed: () -> Unit = {},
     onToggle: () -> Unit,
     onReset: () -> Unit,
     onSkip: () -> Unit,
@@ -139,6 +161,14 @@ private fun MainScaffold(
 ) {
     val c = themeColors
     var tab by remember { mutableIntStateOf(0) }
+
+    // 从悬浮球菜单/通知跳转过来的指定页签
+    LaunchedEffect(initialTab) {
+        if (initialTab in 0..2) {
+            tab = initialTab
+            onTabConsumed()
+        }
+    }
     val context = LocalContext.current
     val app = context.applicationContext as PomotroidApp
     val scope = rememberCoroutineScope()

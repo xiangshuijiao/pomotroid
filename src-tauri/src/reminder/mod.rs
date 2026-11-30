@@ -251,6 +251,9 @@ pub fn on_work_completed(app: &AppHandle, settings: &Settings) {
 }
 
 /// 定时再弹：每隔 `reminder_interval_mins` 分钟把窗口拉回前台。
+///
+/// 每一轮都会重新判断静默状态：处于静默时段或临时跳过窗口内时**不弹窗**，
+/// 但循环继续，等静默结束后下一次定时会正常弹出。
 fn schedule_next_popup(app: AppHandle, generation: u64) {
     std::thread::Builder::new()
         .name("reminder-timer".to_string())
@@ -286,6 +289,15 @@ fn schedule_next_popup(app: AppHandle, generation: u64) {
                     return;
                 };
                 active.popup_count += 1;
+
+                // 每轮都必须重新判断静默：静默时段/临时跳过期间绝不打扰用户。
+                // 用当前时刻实时判断，因此用户在设置页新配的静默时段、
+                // 或在提醒界面点的「临时静默」都会立刻生效。
+                if is_quiet_now(&app, &s) {
+                    log::info!("[reminder] 第 {} 次定时处于静默，跳过本次弹窗", active.popup_count);
+                    continue;
+                }
+
                 active.visible = true;
                 build_payload(active, &s, true)
             };
@@ -294,6 +306,38 @@ fn schedule_next_popup(app: AppHandle, generation: u64) {
             let _ = app.emit("reminder:show", payload);
         })
         .ok();
+}
+
+/// 提醒处理完之后收起所有 App 界面，只保留悬浮球。
+///
+/// 用户的核心诉求：在弹窗界面点一次「开始工作」/「稍后」/「临时静默」之后，
+/// 马上就能专注到自己的事情上，不需要再手动去关掉设置页、统计页、主窗口。
+///
+/// 安全兜底：悬浮球没启用时不做任何隐藏，否则窗口全没了用户就再也找不到入口
+/// （只剩托盘图标，容易被忽略）。
+fn hide_all_gui(app: &AppHandle) {
+    let Some(settings) = current_settings(app) else {
+        return;
+    };
+    if !settings.floating_ball_enabled {
+        log::info!("[reminder] 悬浮球未启用，保留主界面可见");
+        return;
+    }
+
+    for label in ["main", "settings", "stats"] {
+        if let Some(win) = app.get_webview_window(label) {
+            if label == "main" {
+                // 先退出提醒态（全屏/置顶），否则下次 show 出来还是全屏
+                let _ = win.set_fullscreen(false);
+                let _ = win.set_always_on_top(false);
+            }
+            let _ = win.hide();
+            log::debug!("[reminder] 收起窗口 {label}");
+        }
+    }
+
+    // 主窗口进入后台 -> 悬浮球应当显示
+    crate::floating::sync(app, &settings, true);
 }
 
 /// 用户点「稍后」：收起遮罩并还原窗口，但提醒窗口期继续，下一次定时仍会弹出。
@@ -314,6 +358,8 @@ pub fn dismiss(app: &AppHandle) {
     };
     restore_window(app, saved);
     let _ = app.emit("reminder:hide", ());
+    // 收起全部界面，只留悬浮球（避免用户还要手动关一堆窗口才能干活）
+    hide_all_gui(app);
 }
 
 /// 结束整个提醒窗口期（用户真正开始/重置下一轮时）。
@@ -328,6 +374,8 @@ pub fn end(app: &AppHandle) {
     };
     restore_window(app, saved);
     let _ = app.emit("reminder:hide", ());
+    // 已经点「开始下一个番茄」了，界面全部收起让用户立刻进入状态
+    hide_all_gui(app);
 }
 
 /// 用户从提醒里直接开始下一个番茄：结束提醒窗口期并立即开始工作段。

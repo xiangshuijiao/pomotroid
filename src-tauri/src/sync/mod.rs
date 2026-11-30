@@ -74,10 +74,28 @@ impl Default for SyncConfig {
 }
 
 impl SyncConfig {
+    /// 去掉所有空白字符（含首尾空格、\r、\n、制表符），避免复制粘贴带上换行后
+    /// 混进 HTTP 头导致 `invalid header value` / 签名不匹配。
+    fn sanitize(raw: &str) -> String {
+        raw.chars()
+            .filter(|c| !c.is_whitespace() && !c.is_control())
+            .collect()
+    }
+
+    fn key_id(&self) -> String {
+        Self::sanitize(&self.access_key_id)
+    }
+
+    fn key_secret(&self) -> String {
+        Self::sanitize(&self.access_key_secret)
+    }
+
+    fn bucket_name(&self) -> String {
+        Self::sanitize(&self.bucket)
+    }
+
     pub fn is_configured(&self) -> bool {
-        !self.access_key_id.trim().is_empty()
-            && !self.access_key_secret.trim().is_empty()
-            && !self.bucket.trim().is_empty()
+        !self.key_id().is_empty() && !self.key_secret().is_empty() && !self.bucket_name().is_empty()
     }
 
     /// 去掉协议前缀与尾部斜杠，得到纯 host。
@@ -86,7 +104,7 @@ impl SyncConfig {
     /// 形如 `bucket.oss-cn-hangzhou.aliyuncs.com`，因此从 Bucket 名无法推断区域，
     /// 这里退化为默认的杭州区域，用户可在需要时显式填写。
     fn host(&self) -> String {
-        let raw = self.endpoint.trim();
+        let raw = Self::sanitize(&self.endpoint);
         if raw.is_empty() {
             return "oss-cn-hangzhou.aliyuncs.com".to_string();
         }
@@ -97,12 +115,12 @@ impl SyncConfig {
     }
 
     fn object_url(&self) -> String {
-        format!("https://{}.{}/{}", self.bucket.trim(), self.host(), MANIFEST_KEY)
+        format!("https://{}.{}/{}", self.bucket_name(), self.host(), MANIFEST_KEY)
     }
 
     /// 指定 key 的完整 URL。
     fn url_for(&self, key: &str) -> String {
-        format!("https://{}.{}/{}", self.bucket.trim(), self.host(), key)
+        format!("https://{}.{}/{}", self.bucket_name(), self.host(), key)
     }
 }
 
@@ -239,13 +257,13 @@ fn client() -> reqwest::Client {
 /// 读取远端对象。返回 (bytes, etag)；对象不存在时返回 (None, None)。
 async fn get_object(cfg: &SyncConfig, key: &str) -> Result<(Option<Vec<u8>>, Option<String>), String> {
     let date = now_rfc1123();
-    let resource = format!("/{}/{}", cfg.bucket.trim(), key);
-    let auth = sign(&cfg.access_key_secret, "GET", "", "", &date, &resource);
+    let resource = format!("/{}/{}", cfg.bucket_name(), key);
+    let auth = sign(&cfg.key_secret(), "GET", "", "", &date, &resource);
 
     let resp = client()
         .get(cfg.url_for(key))
         .header("Date", &date)
-        .header("Authorization", format!("OSS {}:{}", cfg.access_key_id, auth))
+        .header("Authorization", format!("OSS {}:{}", cfg.key_id(), auth))
         .send()
         .await
         .map_err(|e| format!("请求失败: {e}"))?;
@@ -271,13 +289,13 @@ async fn get_object(cfg: &SyncConfig, key: &str) -> Result<(Option<Vec<u8>>, Opt
 /// 只取远端 ETag（HEAD 请求），不产生下行流量。
 async fn head_etag(cfg: &SyncConfig, key: &str) -> Result<Option<String>, String> {
     let date = now_rfc1123();
-    let resource = format!("/{}/{}", cfg.bucket.trim(), key);
-    let auth = sign(&cfg.access_key_secret, "HEAD", "", "", &date, &resource);
+    let resource = format!("/{}/{}", cfg.bucket_name(), key);
+    let auth = sign(&cfg.key_secret(), "HEAD", "", "", &date, &resource);
 
     let resp = client()
         .head(cfg.url_for(key))
         .header("Date", &date)
-        .header("Authorization", format!("OSS {}:{}", cfg.access_key_id, auth))
+        .header("Authorization", format!("OSS {}:{}", cfg.key_id(), auth))
         .send()
         .await
         .map_err(|e| format!("请求失败: {e}"))?;
@@ -298,21 +316,14 @@ async fn head_etag(cfg: &SyncConfig, key: &str) -> Result<Option<String>, String
 /// 写入远端对象。
 async fn put_object(cfg: &SyncConfig, key: &str, body: Vec<u8>) -> Result<(), String> {
     let date = now_rfc1123();
-    let resource = format!("/{}/{}", cfg.bucket.trim(), key);
+    let resource = format!("/{}/{}", cfg.bucket_name(), key);
     let content_type = "application/json";
-    let auth = sign(
-        &cfg.access_key_secret,
-        "PUT",
-        "",
-        content_type,
-        &date,
-        &resource,
-    );
+    let auth = sign(&cfg.key_secret(), "PUT", "", content_type, &date, &resource);
 
     let resp = client()
         .put(cfg.url_for(key))
         .header("Date", &date)
-        .header("Authorization", format!("OSS {}:{}", cfg.access_key_id, auth))
+        .header("Authorization", format!("OSS {}:{}", cfg.key_id(), auth))
         .header("Content-Type", content_type)
         .body(body)
         .send()

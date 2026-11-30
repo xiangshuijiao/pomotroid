@@ -10,6 +10,7 @@ import android.os.VibratorManager
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -64,20 +65,64 @@ class ReminderActivity : ComponentActivity() {
                         val app = applicationContext as? PomotroidApp
                         app?.timerEngine?.forceStartWork()
                         ReminderScheduler.cancel(this)
+                        // 点完就开始专注：把 App 的所有界面收起，只留悬浮球
+                        sendToBackground()
                         finish()
                     },
-                    onDismiss = { finish() },
-                    onSnooze = { hours ->
-                        val app = applicationContext as? PomotroidApp
-                        app?.appScope?.launch {
-                            val until = System.currentTimeMillis() / 1000 + hours * 3600L
-                            app.settingsStore.setLong("quiet_snooze_until", until)
-                        }
-                        ReminderScheduler.cancel(this)
+                    onDismiss = {
+                        // 「稍后」= 先不管这场番茄，也要躲开界面去干活
+                        sendToBackground()
                         finish()
+                    },
+                    onSnooze = { hours ->
+                        // 顺序很重要：先落盘 quiet_snooze_until，再重排闹钟。
+                        // 若异步写入，cancel/重排可能先跑完，下一轮触发时读到的
+                        // 还是旧设置，实测表现为「已跳过 1h，10 分钟后照样弹窗」。
+                        val until = System.currentTimeMillis() / 1000 + hours * 3600L
+                        lifecycleScope.launch {
+                            val app = applicationContext as? PomotroidApp
+                            app?.settingsStore?.setLong("quiet_snooze_until", until)
+                            val latest = app?.settingsStore?.flow?.first()
+                            if (latest != null) {
+                                // 保留提醒窗口期，只把下一次提醒推迟到静默结束后。
+                                // 不能用 cancel()：那会关掉整个窗口期，
+                                // 静默结束后就永远不再提醒了。
+                                ReminderScheduler.rescheduleAfterSnooze(
+                                    this@ReminderActivity,
+                                    latest.copy(quietSnoozeUntil = until),
+                                )
+                            } else {
+                                ReminderScheduler.cancel(this@ReminderActivity)
+                            }
+                            sendToBackground()
+                            finish()
+                        }
                     },
                 )
             }
+        }
+    }
+
+    /**
+     * 把 App 退回后台，只保留悬浮球。
+     *
+     * 用户核心诉求：弹窗上点一次「开始工作 / 稍后 / 临时静默」之后就能直接
+     * 专注自己的事，不需要再手动关掉主界面、设置页等。
+     *
+     * 安全兜底：悬浮球未启用时只 finish 当前提醒页，不强行把用户踢出 App，
+     * 否则用户就再也找不到入口了。
+     */
+    private fun sendToBackground() {
+        val app = applicationContext as? PomotroidApp
+        if (app == null) {
+            moveTaskToBack(true)
+            return
+        }
+        val enabled = runCatching {
+            kotlinx.coroutines.runBlocking { app.settingsStore.flow.first().floatingBallEnabled }
+        }.getOrDefault(false)
+        if (enabled) {
+            moveTaskToBack(true)
         }
     }
 

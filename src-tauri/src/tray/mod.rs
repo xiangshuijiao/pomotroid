@@ -22,7 +22,7 @@ use tauri::{
     image::Image,
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager,
+    AppHandle, Emitter, Manager,
 };
 
 use crate::timer::TimerController;
@@ -250,11 +250,15 @@ pub fn create_tray(app: &AppHandle, state: &Arc<TrayState>) {
         Ok(i) => i,
         Err(e) => { log::warn!("[tray] menu item error: {e}"); return; }
     };
+    let stats_item = match MenuItem::with_id(app, "stats", "History & Stats", true, None::<&str>) {
+        Ok(i) => i,
+        Err(e) => { log::warn!("[tray] menu item error: {e}"); return; }
+    };
     let exit_item = match MenuItem::with_id(app, "exit", "Exit", true, None::<&str>) {
         Ok(i) => i,
         Err(e) => { log::warn!("[tray] menu item error: {e}"); return; }
     };
-    let menu = match Menu::with_items(app, &[&toggle_item, &skip_item, &reset_item, &sep, &show_item, &exit_item]) {
+    let menu = match Menu::with_items(app, &[&toggle_item, &skip_item, &reset_item, &sep, &show_item, &stats_item, &exit_item]) {
         Ok(m) => m,
         Err(e) => { log::warn!("[tray] menu error: {e}"); return; }
     };
@@ -326,6 +330,12 @@ pub fn create_tray(app: &AppHandle, state: &Arc<TrayState>) {
                         let _ = window.set_focus();
                     }
                     crate::floating::sync_from_state(app, None);
+                }
+                "stats" => {
+                    log::info!("[tray] request stats window");
+                    // 统计是独立窗口，由前端创建；这里只发事件，前端收到后
+                    // 调 openStatsWindow()，避免 Rust 与前端各建一份导致重复窗口。
+                    let _ = app.emit("navigate", "stats");
                 }
                 "exit" => {
                     log::info!("[tray] exit");

@@ -110,6 +110,47 @@ object ReminderScheduler {
         am.cancel(pendingIntent(context, strong = true, popupCount = 0, workEndedAt = 0))
     }
 
+    /**
+     * 用户点了「临时静默 N 小时」。
+     *
+     * 只取消**已排好的下一次闹钟**，但保留提醒窗口期（active=true）；
+     * 然后把下一次提醒排到静默结束那一刻，这样静默一结束就会继续提醒，
+     * 而不是像 cancel() 那样把整个窗口期一起关掉、导致静默结束后永远不再提醒。
+     */
+    fun rescheduleAfterSnooze(context: Context, settings: Settings) {
+        if (!settings.reminderEnabled) return
+        // 用户已经开始/重置下一轮时没有提醒窗口期，不需要重排
+        if (!isActive(context)) return
+
+        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        // 先撤掉现有闹钟（用同一个 requestCode，Intent 内容不同也能命中）
+        am.cancel(pendingIntent(context, strong = true, popupCount = 0, workEndedAt = 0))
+
+        val nowMs = System.currentTimeMillis()
+        val snoozeUntilMs = settings.quietSnoozeUntil * 1000L
+        // 静默结束后再等一个正常间隔，避免静默刚结束就立刻弹
+        val triggerAt = maxOf(
+            snoozeUntilMs + settings.reminderIntervalMins.coerceAtLeast(1) * 60_000L,
+            nowMs + 60_000L,
+        )
+        val pi = pendingIntent(
+            context,
+            strong = true,
+            popupCount = popupCount(context) + 1,
+            workEndedAt = workEndedAt(context),
+        )
+
+        val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            am.canScheduleExactAlarms()
+        } else true
+
+        if (canExact) {
+            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+        } else {
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+        }
+    }
+
     /** 立即弹出提醒 Activity。 */
     fun fire(context: Context, settings: Settings, strong: Boolean, popupCount: Int, workEndedAt: Long) {
         val intent = Intent(context, ReminderActivity::class.java).apply {
