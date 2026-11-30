@@ -138,12 +138,18 @@
   <div class="reminder-overlay" role="alertdialog" aria-modal="true" transition:fade={{ duration: 180 }}>
     <div class="reminder-card">
       <div class="reminder-emoji">🍅</div>
-      <h1 class="reminder-title">{m.reminder_title()}</h1>
-      <p class="reminder-subtitle">{m.reminder_subtitle()}</p>
+      <h1 class="reminder-title">
+        {payload.idle ? m.reminder_title_idle() : m.reminder_title()}
+      </h1>
+      <p class="reminder-subtitle">
+        {payload.idle ? m.reminder_subtitle_idle() : m.reminder_subtitle()}
+      </p>
 
       <div class="reminder-stats">
         <div class="reminder-stat">
-          <span class="reminder-stat-label">{m.reminder_stat_elapsed()}</span>
+          <span class="reminder-stat-label">
+            {payload.idle ? m.reminder_stat_idle() : m.reminder_stat_elapsed()}
+          </span>
           <span class="reminder-stat-value">{elapsedText}</span>
         </div>
         <div class="reminder-stat">

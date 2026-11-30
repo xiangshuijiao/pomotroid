@@ -124,6 +124,11 @@ pub fn settings_set(
     if let Some(state) = app.try_state::<crate::settings::SettingsState>() {
         *state.lock().unwrap() = new_settings.clone();
     }
+    // 强提醒相关设置变化后重新评估空闲督促循环：
+    // 关掉强提醒要停掉循环，改间隔要按新间隔走，改静默时段要重新判断。
+    if key.starts_with("reminder_") || key.starts_with("quiet_") {
+        crate::reminder::refresh_idle_loop(&app, &new_settings);
+    }
     // 悬浮球：设置变化后立即同步（开关、尺寸、置顶、显示时机）
     if key.starts_with("floating_ball_") {
         let in_background = crate::floating::main_in_background(&app);

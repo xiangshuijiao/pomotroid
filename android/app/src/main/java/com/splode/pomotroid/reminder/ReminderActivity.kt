@@ -37,6 +37,7 @@ class ReminderActivity : ComponentActivity() {
     private var autoDismissSecs by mutableIntStateOf(0)
     private var intervalMins by mutableIntStateOf(10)
     private var workEndedAt by mutableLongStateOf(0L)
+    private var idle by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -47,6 +48,7 @@ class ReminderActivity : ComponentActivity() {
         autoDismissSecs = intent.getIntExtra("auto_dismiss_secs", 0)
         intervalMins = intent.getIntExtra("interval_mins", 10)
         workEndedAt = intent.getLongExtra(ReminderScheduler.EXTRA_WORK_ENDED_AT, System.currentTimeMillis())
+        idle = intent.getBooleanExtra(ReminderScheduler.EXTRA_IDLE, false)
         val vibrate = intent.getBooleanExtra("vibrate", true)
 
         if (strong) {
@@ -61,6 +63,7 @@ class ReminderActivity : ComponentActivity() {
                     popupCount = popupCount,
                     intervalMins = intervalMins,
                     autoDismissSecs = autoDismissSecs,
+                    idle = idle,
                     onStartNextWork = {
                         val app = applicationContext as? PomotroidApp
                         app?.timerEngine?.forceStartWork()

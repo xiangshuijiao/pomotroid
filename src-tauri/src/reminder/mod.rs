@@ -33,6 +33,9 @@ pub struct ReminderPayload {
     pub elapsed_secs: u32,
     /// 轻提醒自动收起秒数；None 表示不自动收起
     pub auto_dismiss_secs: Option<u32>,
+    /// true：启动时的「督促开始工作」提醒（没有番茄刚结束）；
+    /// false：番茄自然结束后的提醒。前端据此切换文案。
+    pub idle: bool,
 }
 
 /// 供前端刷新后恢复提醒 UI。
@@ -61,6 +64,8 @@ struct ActiveReminder {
     saved_window: Option<SavedWindow>,
     /// 用户点「稍后」后置 false：遮罩收起，但提醒窗口期继续。
     visible: bool,
+    /// true：启动时的「督促开始工作」提醒（没有番茄刚结束）。
+    idle: bool,
 }
 
 pub struct ReminderState {
@@ -161,7 +166,15 @@ fn build_payload(active: &ActiveReminder, settings: &Settings, strong: bool) -> 
         } else {
             Some(settings.reminder_auto_dismiss_secs.max(1))
         },
+        idle: active.idle,
     }
+}
+
+/// 提醒窗口期是否已存在（番茄刚结束，或启动时的空闲督促循环）。
+pub fn is_active(app: &AppHandle) -> bool {
+    app.try_state::<ReminderState>()
+        .map(|s| s.inner.lock().unwrap().active.is_some())
+        .unwrap_or(false)
 }
 
 fn current_settings(app: &AppHandle) -> Option<Settings> {
@@ -217,6 +230,7 @@ pub fn on_work_completed(app: &AppHandle, settings: &Settings) {
                 popup_count: 1,
                 saved_window: None,
                 visible: false,
+                idle: false,
             });
             generation
         };
@@ -238,6 +252,7 @@ pub fn on_work_completed(app: &AppHandle, settings: &Settings) {
             popup_count: 1,
             saved_window: saved,
             visible: true,
+            idle: false,
         };
         let payload = build_payload(&active, settings, settings.reminder_initial_strong);
         inner.active = Some(active);
@@ -248,6 +263,81 @@ pub fn on_work_completed(app: &AppHandle, settings: &Settings) {
     let _ = app.emit("reminder:show", payload);
 
     schedule_next_popup(app.clone(), generation);
+}
+
+/// 启动时进入「督促开始工作」的提醒循环。
+///
+/// 用户的核心诉求：**只要没在计时、也不在静默时段，就应该被定期督促**，
+/// 而不是必须等一个番茄自然结束才进入提醒循环。否则刚开机/刚启动软件时
+/// 永远收不到提醒，用户就一直拖着不开始。
+///
+/// 与 [`on_work_completed`] 的区别：
+/// - 不立即弹窗（刚启动就全屏霸屏太粗暴），只启动定时循环，
+///   第一个提醒在 `reminder_interval_mins` 分钟后出现；
+/// - 静默时段内循环照常运行但每轮都跳过弹窗，静默一结束就自动恢复提醒
+///   （与番茄结束后的行为一致，用户不需要重启软件）。
+pub fn start_idle_loop(app: &AppHandle, settings: &Settings) {
+    if !settings.reminder_enabled {
+        return;
+    }
+    let Some(state) = app.try_state::<ReminderState>() else {
+        return;
+    };
+
+    let generation = {
+        let mut inner = state.inner.lock().unwrap();
+        // 已经在提醒窗口期（番茄刚结束）就不要重复启动
+        if inner.active.is_some() {
+            return;
+        }
+        inner.generation += 1;
+        let generation = inner.generation;
+        inner.active = Some(ActiveReminder {
+            work_ended_at: Instant::now(),
+            // 启动时还没弹过，第一次定时弹窗算第 1 次
+            popup_count: 0,
+            saved_window: None,
+            visible: false,
+            idle: true,
+        });
+        generation
+    };
+    log::info!("[reminder] 启动空闲督促循环（首次提醒在 {} 分钟后）", settings.reminder_interval_mins);
+    schedule_next_popup(app.clone(), generation);
+}
+
+/// 计时开始后结束提醒窗口期（用户已经在干活了，不需要再督促）。
+pub fn on_work_started(app: &AppHandle) {
+    let Some(state) = app.try_state::<ReminderState>() else {
+        return;
+    };
+    let mut inner = state.inner.lock().unwrap();
+    if inner.active.is_some() {
+        log::info!("[reminder] 用户已开始计时，结束提醒窗口期");
+        inner.generation += 1;
+        inner.active = None;
+    }
+}
+
+/// 设置变更后重新评估空闲督促循环。
+///
+/// - 关掉强提醒 → 结束循环；
+/// - 计时中 → 不需要督促；
+/// - 空闲且未在提醒窗口期 → 启动循环。
+pub fn refresh_idle_loop(app: &AppHandle, settings: &Settings) {
+    if !settings.reminder_enabled {
+        on_work_started(app);
+        return;
+    }
+    let running = app
+        .try_state::<crate::timer::TimerController>()
+        .map(|t| t.get_snapshot().is_running)
+        .unwrap_or(false);
+    if running {
+        on_work_started(app);
+        return;
+    }
+    start_idle_loop(app, settings);
 }
 
 /// 定时再弹：每隔 `reminder_interval_mins` 分钟把窗口拉回前台。

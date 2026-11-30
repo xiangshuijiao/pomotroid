@@ -81,6 +81,8 @@ export interface ReminderPayload {
   interval_secs: number;
   elapsed_secs: number;
   auto_dismiss_secs: number | null;
+  /** true：启动时的「督促开始工作」提醒（没有番茄刚结束）。 */
+  idle: boolean;
 }
 
 /** 返回给前端的提醒状态（Rust `ReminderSnapshot`）。 */

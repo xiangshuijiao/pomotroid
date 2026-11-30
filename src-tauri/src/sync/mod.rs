@@ -104,7 +104,13 @@ impl SyncConfig {
     }
 
     fn bucket_name(&self) -> String {
-        Self::sanitize(&self.bucket)
+        let raw = Self::sanitize(&self.bucket);
+        // 允许用户直接粘贴完整域名（`my-pomotroid-1305415837.cos.ap-shanghai.myqcloud.com`），
+        // 自动抽出桶名部分，省得用户自己拆。
+        if let Some((name, _)) = raw.split_once(".cos.") {
+            return name.to_string();
+        }
+        raw
     }
 
     pub fn is_configured(&self) -> bool {
@@ -113,37 +119,171 @@ impl SyncConfig {
 
     /// 地域（region），如 `ap-guangzhou`。
     ///
-    /// 兼容用户直接粘贴完整域名（`pomotroid-1250000000.cos.ap-guangzhou.myqcloud.com`）
-    /// 或带协议前缀的写法，统一抽出 region 段。
-    fn region(&self) -> String {
-        let raw = Self::sanitize(&self.endpoint);
-        if raw.is_empty() {
-            return "ap-guangzhou".to_string();
-        }
-        let host = raw
-            .trim_start_matches("https://")
-            .trim_start_matches("http://")
-            .trim_end_matches('/');
-        // 形如 <bucket>.cos.<region>.myqcloud.com
-        if let Some(rest) = host.split_once(".cos.").map(|(_, r)| r) {
-            if let Some((region, _)) = rest.split_once(".myqcloud.com") {
-                return region.to_string();
+    /// 依次从 `endpoint` 和 `bucket` 两个字段里找：
+    /// - `endpoint` 填 `ap-shanghai` 或完整域名；
+    /// - `bucket` 填完整域名（`xxx.cos.ap-shanghai.myqcloud.com`）。
+    ///
+    /// 都找不到时返回 `None`，由 [`detect_region`] 自动探测。
+    fn region(&self) -> Option<String> {
+        for raw in [Self::sanitize(&self.endpoint), Self::sanitize(&self.bucket)] {
+            if raw.is_empty() {
+                continue;
+            }
+            let host = raw
+                .trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .trim_end_matches('/');
+            // 形如 <bucket>.cos.<region>.myqcloud.com
+            if let Some(rest) = host.split_once(".cos.").map(|(_, r)| r) {
+                if let Some((region, _)) = rest.split_once(".myqcloud.com") {
+                    return Some(region.to_string());
+                }
+            }
+            // endpoint 字段直接填了 region（bucket 字段不会走到这里，
+            // 因为纯桶名不含 `.cos.`，但也不该被当成 region）
+            if raw == Self::sanitize(&self.endpoint) && !host.contains('.') {
+                return Some(host.to_string());
             }
         }
-        // 用户直接填了 region
-        host.to_string()
+        None
     }
 
-    /// COS 访问域名：`<bucket>.cos.<region>.myqcloud.com`。
-    fn host(&self) -> String {
-        format!("{}.cos.{}.myqcloud.com", self.bucket_name(), self.region())
+    /// 指定地域下的 COS 访问域名：`<bucket>.cos.<region>.myqcloud.com`。
+    fn host_in(&self, region: &str) -> String {
+        format!("{}.cos.{}.myqcloud.com", self.bucket_name(), region)
     }
 
-    /// 指定 key 的完整 URL。
-    fn url_for(&self, key: &str) -> String {
-        format!("https://{}/{}", self.host(), key)
+    /// 指定地域下某个 key 的完整 URL。
+    fn url_in(&self, region: &str, key: &str) -> String {
+        format!("https://{}/{}", self.host_in(region), key)
     }
 }
+
+/// 探测地域时依次尝试的候选列表。
+///
+/// 按国内常用度排序，命中即停，因此绝大多数用户第一次就成功。
+/// 桶名在全球 COS 内不唯一，必须配合地域才能定位，所以不能写死默认值。
+const CANDIDATE_REGIONS: &[&str] = &[
+    "ap-shanghai",
+    "ap-guangzhou",
+    "ap-beijing",
+    "ap-chengdu",
+    "ap-chongqing",
+    "ap-nanjing",
+    "ap-shenzhen-fsi",
+    "ap-hongkong",
+    "ap-singapore",
+    "ap-tokyo",
+    "ap-seoul",
+    "ap-bangkok",
+    "ap-mumbai",
+    "na-siliconvalley",
+    "na-ashburn",
+    "na-toronto",
+    "eu-frankfurt",
+    "eu-london",
+    "sa-saopaulo",
+];
+
+/// 探测桶所在地域。
+///
+/// COS 的桶名不是全局唯一的，必须配合地域才能定位。用户只填桶名时，
+/// 逐个候选地域发一次 HEAD（零下行流量）：
+/// - 桶在该地域存在且有权限 → 200
+/// - 桶在该地域存在但无权限 → 403
+/// - 桶不在该地域 → 404 `NoSuchBucket`
+///
+/// 因此「状态码不是 404」即可判定命中。但密钥完全无效时所有地域都会返回
+/// 403，无法区分，所以优先返回 200 的地域；只有全部是 403 时才退回第一个
+/// 403 的地域（此时桶大概率在那里，只是权限不足，报错信息更有指导性）。
+async fn detect_region(cfg: &SyncConfig) -> Result<String, String> {
+    let mut forbidden: Option<String> = None;
+    let mut last_err = String::new();
+
+    for region in CANDIDATE_REGIONS {
+        match head_bucket(cfg, region).await {
+            Ok(HeadBucket::Found) => {
+                log::info!("[sync] 探测到桶 {} 位于 {region}", cfg.bucket_name());
+                return Ok((*region).to_string());
+            }
+            Ok(HeadBucket::Forbidden) => {
+                if forbidden.is_none() {
+                    forbidden = Some((*region).to_string());
+                }
+            }
+            Ok(HeadBucket::Missing) => continue,
+            Err(e) => last_err = e,
+        }
+    }
+
+    if let Some(region) = forbidden {
+        log::warn!("[sync] 桶 {} 在 {region} 存在但无权限", cfg.bucket_name());
+        return Ok(region);
+    }
+
+    Err(format!(
+        "在常见地域都找不到桶 {}。请确认桶名包含 APPID 后缀（如 my-pomotroid-1305415837），\
+         或在设置里手动填写地域。{last_err}",
+        cfg.bucket_name()
+    ))
+}
+
+/// HEAD 桶根路径的结果。
+enum HeadBucket {
+    /// 200：桶存在且有权限
+    Found,
+    /// 403：桶存在但无权限
+    Forbidden,
+    /// 404：该地域没有这个桶
+    Missing,
+}
+
+/// 判断桶是否存在于指定地域（HEAD 桶根路径，零下行流量）。
+async fn head_bucket(cfg: &SyncConfig, region: &str) -> Result<HeadBucket, String> {
+    let host = cfg.host_in(region);
+    let auth = cos_authorization(
+        &cfg.key_id(),
+        &cfg.key_secret(),
+        "head",
+        "/",
+        "",
+        &[("host", &host)],
+    );
+    let resp = client()
+        .head(format!("https://{host}/"))
+        .header("Authorization", auth)
+        .send()
+        .await
+        .map_err(|e| format!("请求失败: {e}"))?;
+
+    Ok(match resp.status() {
+        reqwest::StatusCode::NOT_FOUND => HeadBucket::Missing,
+        reqwest::StatusCode::FORBIDDEN => HeadBucket::Forbidden,
+        s if s.is_success() => HeadBucket::Found,
+        // 其他状态（如 400 桶名非法）也视为「不在这个地域」
+        _ => HeadBucket::Missing,
+    })
+}
+
+    /// 解析出可用地域：优先用配置里的，否则自动探测。
+    ///
+    /// 探测结果会缓存到 settings（`sync_region_cache`），避免每次同步都
+    /// 重新扫一遍候选地域（19 次 HEAD 请求）。桶名变化时缓存自动失效。
+    async fn resolve_region(db: &DbState, cfg: &SyncConfig) -> Result<String, String> {
+        if let Some(r) = cfg.region() {
+            return Ok(r);
+        }
+        let cache_key = format!("{}|{}", cfg.bucket_name(), cfg.key_id());
+        let cached = read_setting(db, "sync_region_cache")?;
+        if let Some((k, region)) = cached.split_once('|') {
+            if k == cache_key && !region.is_empty() {
+                return Ok(region.to_string());
+            }
+        }
+        let region = detect_region(cfg).await?;
+        write_setting(db, "sync_region_cache", &format!("{cache_key}|{region}"))?;
+        Ok(region)
+    }
 
 // ---------------------------------------------------------------------------
 // 同步载荷
@@ -393,9 +533,13 @@ fn client() -> reqwest::Client {
 }
 
 /// 读取远端对象。返回 (bytes, etag)；对象不存在时返回 (None, None)。
-async fn get_object(cfg: &SyncConfig, key: &str) -> Result<(Option<Vec<u8>>, Option<String>), String> {
+async fn get_object(
+    cfg: &SyncConfig,
+    region: &str,
+    key: &str,
+) -> Result<(Option<Vec<u8>>, Option<String>), String> {
     let uri_path = format!("/{key}");
-    let host = cfg.host();
+    let host = cfg.host_in(region);
     let auth = cos_authorization(
         &cfg.key_id(),
         &cfg.key_secret(),
@@ -406,7 +550,7 @@ async fn get_object(cfg: &SyncConfig, key: &str) -> Result<(Option<Vec<u8>>, Opt
     );
 
     let resp = client()
-        .get(cfg.url_for(key))
+        .get(cfg.url_in(region, key))
         .header("Authorization", auth)
         .send()
         .await
@@ -431,9 +575,9 @@ async fn get_object(cfg: &SyncConfig, key: &str) -> Result<(Option<Vec<u8>>, Opt
 }
 
 /// 只取远端 ETag（HEAD 请求），不产生下行流量。
-async fn head_etag(cfg: &SyncConfig, key: &str) -> Result<Option<String>, String> {
+async fn head_etag(cfg: &SyncConfig, region: &str, key: &str) -> Result<Option<String>, String> {
     let uri_path = format!("/{key}");
-    let host = cfg.host();
+    let host = cfg.host_in(region);
     let auth = cos_authorization(
         &cfg.key_id(),
         &cfg.key_secret(),
@@ -444,7 +588,7 @@ async fn head_etag(cfg: &SyncConfig, key: &str) -> Result<Option<String>, String
     );
 
     let resp = client()
-        .head(cfg.url_for(key))
+        .head(cfg.url_in(region, key))
         .header("Authorization", auth)
         .send()
         .await
@@ -464,9 +608,14 @@ async fn head_etag(cfg: &SyncConfig, key: &str) -> Result<Option<String>, String
 }
 
 /// 写入远端对象。
-async fn put_object(cfg: &SyncConfig, key: &str, body: Vec<u8>) -> Result<(), String> {
+async fn put_object(
+    cfg: &SyncConfig,
+    region: &str,
+    key: &str,
+    body: Vec<u8>,
+) -> Result<(), String> {
     let uri_path = format!("/{key}");
-    let host = cfg.host();
+    let host = cfg.host_in(region);
     let content_type = "application/json";
     let auth = cos_authorization(
         &cfg.key_id(),
@@ -478,7 +627,7 @@ async fn put_object(cfg: &SyncConfig, key: &str, body: Vec<u8>) -> Result<(), St
     );
 
     let resp = client()
-        .put(cfg.url_for(key))
+        .put(cfg.url_in(region, key))
         .header("Authorization", auth)
         .header("Content-Type", content_type)
         .body(body)
@@ -495,16 +644,16 @@ async fn put_object(cfg: &SyncConfig, key: &str, body: Vec<u8>) -> Result<(), St
 }
 
 /// 读取设备清单；不存在时返回空清单。
-async fn fetch_manifest(cfg: &SyncConfig) -> Result<Manifest, String> {
-    let (raw, _) = get_object(cfg, MANIFEST_KEY).await?;
+async fn fetch_manifest(cfg: &SyncConfig, region: &str) -> Result<Manifest, String> {
+    let (raw, _) = get_object(cfg, region, MANIFEST_KEY).await?;
     Ok(raw
         .and_then(|b| serde_json::from_slice::<Manifest>(&b).ok())
         .unwrap_or_default())
 }
 
-async fn push_manifest(cfg: &SyncConfig, manifest: &Manifest) -> Result<(), String> {
+async fn push_manifest(cfg: &SyncConfig, region: &str, manifest: &Manifest) -> Result<(), String> {
     let body = serde_json::to_vec_pretty(manifest).map_err(|e| e.to_string())?;
-    put_object(cfg, MANIFEST_KEY, body).await
+    put_object(cfg, region, MANIFEST_KEY, body).await
 }
 
 /// 某设备某个分片的对象 key。
@@ -520,31 +669,34 @@ fn legacy_device_key(id: &str) -> String {
 /// 读取某设备的一个分片。
 async fn fetch_shard(
     cfg: &SyncConfig,
+    region: &str,
     id: &str,
     seq: u32,
 ) -> Result<Option<DevicePayload>, String> {
-    let (raw, _) = get_object(cfg, &shard_key(id, seq)).await?;
+    let (raw, _) = get_object(cfg, region, &shard_key(id, seq)).await?;
     Ok(raw.and_then(|b| serde_json::from_slice::<DevicePayload>(&b).ok()))
 }
 
 /// 读取旧版单文件设备数据（升级兼容）。
 async fn fetch_legacy_device(
     cfg: &SyncConfig,
+    region: &str,
     id: &str,
 ) -> Result<Option<DevicePayload>, String> {
-    let (raw, _) = get_object(cfg, &legacy_device_key(id)).await?;
+    let (raw, _) = get_object(cfg, region, &legacy_device_key(id)).await?;
     Ok(raw.and_then(|b| serde_json::from_slice::<DevicePayload>(&b).ok()))
 }
 
 /// 写入某设备的一个分片。
 async fn push_shard(
     cfg: &SyncConfig,
+    region: &str,
     id: &str,
     seq: u32,
     payload: &DevicePayload,
 ) -> Result<(), String> {
     let body = serde_json::to_vec(payload).map_err(|e| e.to_string())?;
-    put_object(cfg, &shard_key(id, seq), body).await
+    put_object(cfg, region, &shard_key(id, seq), body).await
 }
 
 // ---------------------------------------------------------------------------
@@ -629,6 +781,7 @@ fn device_id() -> String {
 async fn pull_device(
     db: &DbState,
     cfg: &SyncConfig,
+    region: &str,
     entry: &DeviceEntry,
     seen_seq: Option<u32>,
 ) -> Result<(usize, usize, Option<u32>), String> {
@@ -638,7 +791,7 @@ async fn pull_device(
 
     // 旧版单文件：manifest 里没有 shards 时回退读一次，保证升级后不丢历史数据
     if entry.shards.is_empty() {
-        if let Some(payload) = fetch_legacy_device(cfg, &entry.id).await? {
+        if let Some(payload) = fetch_legacy_device(cfg, region, &entry.id).await? {
             pulled += payload.sessions.len();
             merged += merge_into_local(db, &payload.sessions)?;
         }
@@ -646,7 +799,7 @@ async fn pull_device(
     }
 
     for seq in entry.shards_after(seen_seq) {
-        let Some(payload) = fetch_shard(cfg, &entry.id, seq).await? else {
+        let Some(payload) = fetch_shard(cfg, region, &entry.id, seq).await? else {
             // 分片被压缩清理掉了，跳过；压缩后的新分片序号更大，会被后续拉到
             continue;
         };
@@ -667,8 +820,9 @@ pub async fn sync_now(db: DbState, cfg: SyncConfig) -> Result<SyncResult, String
         return Err("请先填写 SecretId、SecretKey 和 Bucket".to_string());
     }
 
+    let region = resolve_region(&db, &cfg).await?;
     let me = device_id();
-    let mut manifest = fetch_manifest(&cfg).await?;
+    let mut manifest = fetch_manifest(&cfg, &region).await?;
 
     // --- 拉取：只下载没见过的分片 ---
     let mut pulled = 0usize;
@@ -680,7 +834,7 @@ pub async fn sync_now(db: DbState, cfg: SyncConfig) -> Result<SyncResult, String
             continue;
         }
         let seen_seq = seen.get(&entry.id).copied();
-        let (p, m, max_seq) = pull_device(&db, &cfg, &entry, seen_seq).await?;
+        let (p, m, max_seq) = pull_device(&db, &cfg, &region, &entry, seen_seq).await?;
         pulled += p;
         merged += m;
         if let Some(seq) = max_seq {
@@ -703,7 +857,7 @@ pub async fn sync_now(db: DbState, cfg: SyncConfig) -> Result<SyncResult, String
             updated_at: now,
             sessions: pending.clone(),
         };
-        push_shard(&cfg, &me, seq, &payload).await?;
+        push_shard(&cfg, &region, &me, seq, &payload).await?;
         // 推送成功后才置脏标记，失败则下次重试
         mark_synced(&db, &pending)?;
 
@@ -714,7 +868,7 @@ pub async fn sync_now(db: DbState, cfg: SyncConfig) -> Result<SyncResult, String
 
         // 分片过多时压缩：把所有分片并成一个新分片，旧分片成为孤儿对象
         if mine.shards.len() > MAX_SHARDS {
-            if let Some(compacted) = compact_device(&cfg, &me, &mine).await? {
+            if let Some(compacted) = compact_device(&cfg, &region, &me, &mine).await? {
                 mine = compacted;
             }
         }
@@ -723,7 +877,7 @@ pub async fn sync_now(db: DbState, cfg: SyncConfig) -> Result<SyncResult, String
         // manifest 写失败必须回滚脏标记：否则分片已上传但清单没登记，
         // 对端永远发现不了这批数据（孤儿分片），等于静默丢数据。
         // 回滚后下次重试会再写一个新分片，对端按 (started_at, round_type) 去重。
-        if let Err(e) = push_manifest(&cfg, &manifest).await {
+        if let Err(e) = push_manifest(&cfg, &region, &manifest).await {
             let _ = unmark_synced(&db, &pending);
             return Err(e);
         }
@@ -744,12 +898,13 @@ pub async fn sync_now(db: DbState, cfg: SyncConfig) -> Result<SyncResult, String
 /// 旧分片不删除（COS 删除要额外请求，且孤儿对象只占存储不产生流量）。
 async fn compact_device(
     cfg: &SyncConfig,
+    region: &str,
     me: &str,
     entry: &DeviceEntry,
 ) -> Result<Option<DeviceEntry>, String> {
     let mut all: Vec<SyncSession> = Vec::new();
     for &seq in &entry.shards {
-        if let Some(p) = fetch_shard(cfg, me, seq).await? {
+        if let Some(p) = fetch_shard(cfg, region, me, seq).await? {
             all.extend(p.sessions);
         }
     }
@@ -774,6 +929,7 @@ async fn compact_device(
     let now = now_unix();
     push_shard(
         cfg,
+        region,
         me,
         seq,
         &DevicePayload {
@@ -799,8 +955,9 @@ pub async fn pull_only(db: DbState, cfg: SyncConfig) -> Result<SyncResult, Strin
     if !cfg.is_configured() {
         return Err("请先填写 SecretId、SecretKey 和 Bucket".to_string());
     }
+    let region = resolve_region(&db, &cfg).await?;
     let me = device_id();
-    let manifest = fetch_manifest(&cfg).await?;
+    let manifest = fetch_manifest(&cfg, &region).await?;
     let seen = read_seen_devices(&db)?;
 
     let mut pulled = 0usize;
@@ -809,7 +966,8 @@ pub async fn pull_only(db: DbState, cfg: SyncConfig) -> Result<SyncResult, Strin
         if entry.id == me {
             continue;
         }
-        let (p, m, max_seq) = pull_device(&db, &cfg, &entry, seen.get(&entry.id).copied()).await?;
+        let (p, m, max_seq) =
+            pull_device(&db, &cfg, &region, &entry, seen.get(&entry.id).copied()).await?;
         pulled += p;
         merged += m;
         if let Some(seq) = max_seq {
@@ -830,8 +988,9 @@ pub async fn push_only(db: DbState, cfg: SyncConfig) -> Result<SyncResult, Strin
     if !cfg.is_configured() {
         return Err("请先填写 SecretId、SecretKey 和 Bucket".to_string());
     }
+    let region = resolve_region(&db, &cfg).await?;
     let me = device_id();
-    let mut manifest = fetch_manifest(&cfg).await?;
+    let mut manifest = fetch_manifest(&cfg, &region).await?;
 
     let pending = read_pending_push(&db)?;
     let pushed = pending.len();
@@ -843,6 +1002,7 @@ pub async fn push_only(db: DbState, cfg: SyncConfig) -> Result<SyncResult, Strin
         let seq = mine.next_seq;
         push_shard(
             &cfg,
+            &region,
             &me,
             seq,
             &DevicePayload {
@@ -861,14 +1021,14 @@ pub async fn push_only(db: DbState, cfg: SyncConfig) -> Result<SyncResult, Strin
         mine.count = total;
 
         if mine.shards.len() > MAX_SHARDS {
-            if let Some(compacted) = compact_device(&cfg, &me, &mine).await? {
+            if let Some(compacted) = compact_device(&cfg, &region, &me, &mine).await? {
                 mine = compacted;
             }
         }
 
         manifest.upsert(mine);
         // manifest 写失败必须回滚脏标记，否则分片成为孤儿、对端永远发现不了
-        if let Err(e) = push_manifest(&cfg, &manifest).await {
+        if let Err(e) = push_manifest(&cfg, &region, &manifest).await {
             let _ = unmark_synced(&db, &pending);
             return Err(e);
         }
@@ -891,7 +1051,8 @@ pub async fn sync_if_changed(db: DbState, cfg: SyncConfig) -> Result<Option<Sync
         return Ok(None);
     }
 
-    let remote_etag = head_etag(&cfg, MANIFEST_KEY).await?;
+    let region = resolve_region(&db, &cfg).await?;
+    let remote_etag = head_etag(&cfg, &region, MANIFEST_KEY).await?;
     let last_etag = read_last_etag(&db)?;
     let local_fp = local_fingerprint(&db)?;
     let last_fp = read_last_fingerprint(&db)?;
@@ -905,7 +1066,7 @@ pub async fn sync_if_changed(db: DbState, cfg: SyncConfig) -> Result<Option<Sync
     }
 
     let result = sync_now(db.clone(), cfg.clone()).await?;
-    let etag = head_etag(&cfg, MANIFEST_KEY).await?;
+    let etag = head_etag(&cfg, &region, MANIFEST_KEY).await?;
     save_sync_state(&db, etag.as_deref(), &local_fingerprint(&db)?)?;
     Ok(Some(result))
 }
@@ -1104,11 +1265,15 @@ mod tests {
             endpoint: String::new(),
             ..Default::default()
         };
-        assert_eq!(c.region(), "ap-guangzhou");
-        assert_eq!(c.host(), "mybucket-1250000000.cos.ap-guangzhou.myqcloud.com");
+        // 留空时不再写死默认地域，而是交给 detect_region 自动探测
+        assert_eq!(c.region(), None);
         assert_eq!(
-            c.url_for(MANIFEST_KEY),
-            "https://mybucket-1250000000.cos.ap-guangzhou.myqcloud.com/pomotroid/manifest.json"
+            c.host_in("ap-shanghai"),
+            "mybucket-1250000000.cos.ap-shanghai.myqcloud.com"
+        );
+        assert_eq!(
+            c.url_in("ap-shanghai", MANIFEST_KEY),
+            "https://mybucket-1250000000.cos.ap-shanghai.myqcloud.com/pomotroid/manifest.json"
         );
     }
 
@@ -1120,8 +1285,8 @@ mod tests {
             endpoint: "ap-shanghai".into(),
             ..Default::default()
         };
-        assert_eq!(c.region(), "ap-shanghai");
-        assert_eq!(c.host(), "b-1250000000.cos.ap-shanghai.myqcloud.com");
+        assert_eq!(c.region(), Some("ap-shanghai".to_string()));
+        assert_eq!(c.host_in("ap-shanghai"), "b-1250000000.cos.ap-shanghai.myqcloud.com");
 
         // 粘贴完整域名（带协议与尾斜杠）
         let c = SyncConfig {
@@ -1129,8 +1294,46 @@ mod tests {
             endpoint: "https://b-1250000000.cos.ap-beijing.myqcloud.com/".into(),
             ..Default::default()
         };
-        assert_eq!(c.region(), "ap-beijing");
-        assert_eq!(c.host(), "b-1250000000.cos.ap-beijing.myqcloud.com");
+        assert_eq!(c.region(), Some("ap-beijing".to_string()));
+        assert_eq!(c.host_in("ap-beijing"), "b-1250000000.cos.ap-beijing.myqcloud.com");
+    }
+
+    /// 用户把完整域名粘进 Bucket 字段时，桶名与地域都要能正确拆出来。
+    #[test]
+    fn bucket_field_accepts_full_host() {
+        let c = SyncConfig {
+            bucket: "my-pomotroid-1305415837.cos.ap-shanghai.myqcloud.com".into(),
+            ..Default::default()
+        };
+        assert_eq!(c.bucket_name(), "my-pomotroid-1305415837");
+        assert_eq!(c.region(), Some("ap-shanghai".to_string()));
+        assert_eq!(
+            c.host_in("ap-shanghai"),
+            "my-pomotroid-1305415837.cos.ap-shanghai.myqcloud.com"
+        );
+    }
+
+    /// 纯桶名不能被误当成地域。
+    #[test]
+    fn plain_bucket_name_is_not_a_region() {
+        let c = SyncConfig {
+            bucket: "my-pomotroid-1305415837".into(),
+            ..Default::default()
+        };
+        assert_eq!(c.bucket_name(), "my-pomotroid-1305415837");
+        assert_eq!(c.region(), None, "纯桶名应触发自动探测");
+    }
+
+    /// 候选地域列表必须覆盖国内主要地域，且不含重复项。
+    #[test]
+    fn candidate_regions_are_sane() {
+        assert!(CANDIDATE_REGIONS.contains(&"ap-shanghai"));
+        assert!(CANDIDATE_REGIONS.contains(&"ap-guangzhou"));
+        assert!(CANDIDATE_REGIONS.contains(&"ap-beijing"));
+        let mut sorted = CANDIDATE_REGIONS.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), CANDIDATE_REGIONS.len(), "候选地域不应重复");
     }
 
     #[test]

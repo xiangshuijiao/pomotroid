@@ -24,6 +24,8 @@ object ReminderScheduler {
     const val EXTRA_STRONG = "strong"
     const val EXTRA_POPUP_COUNT = "popup_count"
     const val EXTRA_WORK_ENDED_AT = "work_ended_at"
+    /** true：启动时的「督促开始工作」提醒（没有番茄刚结束）。 */
+    const val EXTRA_IDLE = "idle"
 
     private const val REQ_REPEAT = 1001
 
@@ -68,6 +70,46 @@ object ReminderScheduler {
         scheduleNext(context, settings, popupCount = 2, workEndedAt = now)
     }
 
+    /**
+     * 启动时进入「督促开始工作」的提醒循环。
+     *
+     * 用户的核心诉求：**只要没在计时、也不在静默时段，就应该被定期督促**，
+     * 而不是必须等一个番茄自然结束才进入提醒循环。否则刚开机/刚启动软件时
+     * 永远收不到提醒，用户就一直拖着不开始。
+     *
+     * 与 [onWorkCompleted] 的区别：
+     * - 不立即弹窗（刚启动就全屏霸屏太粗暴），只排下一次提醒；
+     * - 静默时段内闹钟照常排，[ReminderReceiver] 每轮都会重新判断静默并跳过，
+     *   静默一结束就自动恢复提醒（与番茄结束后的行为一致）。
+     */
+    fun startIdleLoop(context: Context, settings: Settings) {
+        if (!settings.reminderEnabled) return
+        // 已经在提醒窗口期（番茄刚结束）就不要重复启动
+        if (isActive(context)) return
+        val now = System.currentTimeMillis()
+        setActive(context, true, now, 0)
+        scheduleNext(context, settings, popupCount = 1, workEndedAt = now, idle = true)
+    }
+
+    /**
+     * 设置变更后重新评估空闲督促循环。
+     *
+     * - 关掉强提醒 → 结束循环；
+     * - 计时中 → 不需要督促；
+     * - 空闲且未在提醒窗口期 → 启动循环。
+     */
+    fun refreshIdleLoop(context: Context, settings: Settings, timerRunning: Boolean) {
+        if (!settings.reminderEnabled) {
+            cancel(context)
+            return
+        }
+        if (timerRunning) {
+            cancel(context)
+            return
+        }
+        startIdleLoop(context, settings)
+    }
+
     /** 当前是否应静默（静默时段内，或处于临时跳过窗口）。 */
     fun isQuietNow(context: Context, settings: Settings): Boolean {
         val now = System.currentTimeMillis() / 1000
@@ -85,11 +127,23 @@ object ReminderScheduler {
     }
 
     /** 排下一次提醒。 */
-    fun scheduleNext(context: Context, settings: Settings, popupCount: Int, workEndedAt: Long) {
+    fun scheduleNext(
+        context: Context,
+        settings: Settings,
+        popupCount: Int,
+        workEndedAt: Long,
+        idle: Boolean = false,
+    ) {
         if (!settings.reminderEnabled) return
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val triggerAt = System.currentTimeMillis() + settings.reminderIntervalMins.coerceAtLeast(1) * 60_000L
-        val pi = pendingIntent(context, strong = true, popupCount = popupCount, workEndedAt = workEndedAt)
+        val pi = pendingIntent(
+            context,
+            strong = true,
+            popupCount = popupCount,
+            workEndedAt = workEndedAt,
+            idle = idle,
+        )
 
         val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             am.canScheduleExactAlarms()
@@ -152,12 +206,20 @@ object ReminderScheduler {
     }
 
     /** 立即弹出提醒 Activity。 */
-    fun fire(context: Context, settings: Settings, strong: Boolean, popupCount: Int, workEndedAt: Long) {
+    fun fire(
+        context: Context,
+        settings: Settings,
+        strong: Boolean,
+        popupCount: Int,
+        workEndedAt: Long,
+        idle: Boolean = false,
+    ) {
         val intent = Intent(context, ReminderActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             putExtra(EXTRA_STRONG, strong)
             putExtra(EXTRA_POPUP_COUNT, popupCount)
             putExtra(EXTRA_WORK_ENDED_AT, workEndedAt)
+            putExtra(EXTRA_IDLE, idle)
             putExtra("fullscreen", settings.reminderFullscreen)
             putExtra("auto_dismiss_secs", if (strong || !settings.reminderAutoDismiss) 0 else settings.reminderAutoDismissSecs)
             putExtra("vibrate", settings.reminderVibrate)
@@ -166,12 +228,19 @@ object ReminderScheduler {
         context.startActivity(intent)
     }
 
-    private fun pendingIntent(context: Context, strong: Boolean, popupCount: Int, workEndedAt: Long): PendingIntent {
+    private fun pendingIntent(
+        context: Context,
+        strong: Boolean,
+        popupCount: Int,
+        workEndedAt: Long,
+        idle: Boolean = false,
+    ): PendingIntent {
         val intent = Intent(context, ReminderReceiver::class.java).apply {
             action = ACTION_REMINDER
             putExtra(EXTRA_STRONG, strong)
             putExtra(EXTRA_POPUP_COUNT, popupCount)
             putExtra(EXTRA_WORK_ENDED_AT, workEndedAt)
+            putExtra(EXTRA_IDLE, idle)
         }
         return PendingIntent.getBroadcast(
             context,

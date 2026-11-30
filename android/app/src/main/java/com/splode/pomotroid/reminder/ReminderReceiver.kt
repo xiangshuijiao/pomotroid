@@ -57,6 +57,7 @@ class ReminderReceiver : BroadcastReceiver() {
             ReminderScheduler.EXTRA_WORK_ENDED_AT,
             ReminderScheduler.workEndedAt(context),
         )
+        val idle = intent.getBooleanExtra(ReminderScheduler.EXTRA_IDLE, false)
 
         ReminderScheduler.fire(
             context = context,
@@ -64,7 +65,8 @@ class ReminderReceiver : BroadcastReceiver() {
             strong = true,
             popupCount = popupCount,
             workEndedAt = workEndedAt,
+            idle = idle,
         )
-        ReminderScheduler.scheduleNext(context, settings, popupCount + 1, workEndedAt)
+        ReminderScheduler.scheduleNext(context, settings, popupCount + 1, workEndedAt, idle = idle)
     }
 }

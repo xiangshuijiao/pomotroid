@@ -8,10 +8,11 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 
 /**
- * 开机自启：如果上次退出时提醒窗口期还没结束（用户一直没开始下一个番茄），
- * 重启后继续提醒，避免「重启手机就逃过提醒」。
+ * 开机自启：重启后恢复提醒循环。
  *
- * 注意：只有窗口期确实处于开启状态时才恢复，否则开机瞬间会误弹提醒。
+ * 用户诉求：只要没在计时、也不在静默时段，就应该被定期督促开始工作。
+ * 因此开机后统一走 [ReminderScheduler.refreshIdleLoop]，
+ * 它内部会判断是否已有提醒窗口期，不会重复排闹钟。
  */
 class BootReceiver : BroadcastReceiver() {
 
@@ -22,14 +23,10 @@ class BootReceiver : BroadcastReceiver() {
         if (!settings.reminderEnabled) return
         if (app.timerEngine.state.value.isRunning) return
 
-        // 关键：只有上次确实处于「番茄已结束、等待用户开始」的窗口期才恢复提醒
-        if (!ReminderScheduler.isActive(context)) return
-
-        ReminderScheduler.scheduleNext(
+        ReminderScheduler.refreshIdleLoop(
             context = context,
             settings = settings,
-            popupCount = ReminderScheduler.popupCount(context).coerceAtLeast(2),
-            workEndedAt = ReminderScheduler.workEndedAt(context),
+            timerRunning = false,
         )
     }
 }

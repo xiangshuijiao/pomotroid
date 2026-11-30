@@ -62,6 +62,8 @@ fun ReminderScreen(
     onStartNextWork: () -> Unit,
     onDismiss: () -> Unit,
     onSnooze: (Int) -> Unit = {},
+    /** true：启动时的「督促开始工作」提醒（没有番茄刚结束）。 */
+    idle: Boolean = false,
 ) {
     val c = themeColors
     val accent = c.focusRound
@@ -143,7 +145,7 @@ fun ReminderScreen(
 
             Text(
                 text = if (popupCount <= 1) {
-                    "番茄已结束，开始下一个吧"
+                    if (idle) "还没开始今天的第一个番茄，现在就点" else "番茄已结束，开始下一个吧"
                 } else {
                     "已经提醒你 $popupCount 次了"
                 },

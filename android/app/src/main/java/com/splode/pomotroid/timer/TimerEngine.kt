@@ -72,6 +72,9 @@ class TimerEngine(
         )
     }
 
+    /** 计时是否正在跑（用于判断要不要进入空闲督促循环）。 */
+    fun isRunning(): Boolean = _state.value.isRunning
+
     fun toggle() {
         val st = _state.value
         when {

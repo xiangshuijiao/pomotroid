@@ -36,16 +36,44 @@ object OssSync {
 
     private const val MANIFEST_KEY = "pomotroid/manifest.json"
     private const val DEVICE_PREFIX = "pomotroid/devices/"
-    private const val DEFAULT_REGION = "ap-guangzhou"
 
     /** 单设备分片数上限，超过则压缩成一个分片。 */
     private const val MAX_SHARDS = 50
+
+    /**
+     * 探测地域时依次尝试的候选列表。
+     *
+     * 按国内常用度排序，命中即停，因此绝大多数用户第一次就成功。
+     * 桶名在全球 COS 内不唯一，必须配合地域才能定位，所以不能写死默认值。
+     */
+    private val CANDIDATE_REGIONS = listOf(
+        "ap-shanghai",
+        "ap-guangzhou",
+        "ap-beijing",
+        "ap-chengdu",
+        "ap-chongqing",
+        "ap-nanjing",
+        "ap-shenzhen-fsi",
+        "ap-hongkong",
+        "ap-singapore",
+        "ap-tokyo",
+        "ap-seoul",
+        "ap-bangkok",
+        "ap-mumbai",
+        "na-siliconvalley",
+        "na-ashburn",
+        "na-toronto",
+        "eu-frankfurt",
+        "eu-london",
+        "sa-saopaulo",
+    )
 
     private const val PREFS = "oss_sync_state"
     private const val K_LAST_PUSHED = "last_pushed_ts"
     private const val K_SEEN = "seen_devices"
     private const val K_LAST_ETAG = "last_etag"
     private const val K_LAST_FP = "last_fingerprint"
+    private const val K_REGION_CACHE = "region_cache"
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -116,15 +144,16 @@ object OssSync {
             get() = keyId.isNotEmpty() && keySecret.isNotEmpty() && bucketName.isNotEmpty()
 
         /**
-         * 地域（region），如 `ap-guangzhou`。
+         * 地域（region），如 `ap-shanghai`。
          *
-         * 兼容用户直接粘贴完整域名（`bucket-1250000000.cos.ap-guangzhou.myqcloud.com`）
-         * 或带协议前缀的写法，统一抽出 region 段。
+         * 兼容用户直接粘贴完整域名（`bucket-1250000000.cos.ap-shanghai.myqcloud.com`）
+         * 或带协议前缀的写法，统一抽出 region 段。留空时返回 `null`，
+         * 由 [detectRegion] 自动探测。
          */
-        val region: String
+        val region: String?
             get() {
                 val raw = endpoint.sanitize()
-                if (raw.isEmpty()) return DEFAULT_REGION
+                if (raw.isEmpty()) return null
                 val host = raw
                     .removePrefix("https://")
                     .removePrefix("http://")
@@ -138,10 +167,11 @@ object OssSync {
                 return host
             }
 
-        /** COS 访问域名：`<bucket>.cos.<region>.myqcloud.com`。 */
-        val host: String get() = "$bucketName.cos.$region.myqcloud.com"
+        /** 指定地域下的 COS 访问域名：`<bucket>.cos.<region>.myqcloud.com`。 */
+        fun hostIn(region: String) = "$bucketName.cos.$region.myqcloud.com"
 
-        fun urlFor(key: String) = "https://$host/$key"
+        /** 指定地域下某个 key 的完整 URL。 */
+        fun urlIn(region: String, key: String) = "https://${hostIn(region)}/$key"
     }
 
     /** 去掉所有空白字符（含首尾空格、\r、\n、制表符）与不可见控制字符。 */
@@ -167,6 +197,7 @@ object OssSync {
     private fun pullDevice(
         db: Db,
         cfg: Config,
+        region: String,
         entry: DeviceEntry,
         seenSeq: Int?,
     ): Triple<Int, Int, Int?> {
@@ -176,7 +207,7 @@ object OssSync {
 
         // 旧版单文件：manifest 里没有 shards 时回退读一次，保证升级后不丢历史数据
         if (entry.shards.isEmpty()) {
-            fetchLegacyDevice(cfg, entry.id)?.let {
+            fetchLegacyDevice(cfg, region, entry.id)?.let {
                 pulled += it.sessions.size
                 merged += mergeIntoLocal(db, it.sessions)
             }
@@ -185,7 +216,7 @@ object OssSync {
 
         for (seq in entry.shardsAfter(seenSeq)) {
             // 分片被压缩清理掉了就跳过；压缩后的新分片序号更大，会被后续拉到
-            val payload = fetchShard(cfg, entry.id, seq) ?: continue
+            val payload = fetchShard(cfg, region, entry.id, seq) ?: continue
             pulled += payload.sessions.size
             merged += mergeIntoLocal(db, payload.sessions)
             maxSeq = maxOf(maxSeq ?: seq, seq)
@@ -205,15 +236,16 @@ object OssSync {
         val db = Db(context)
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val me = deviceId()
+        val region = resolveRegion(prefs, cfg)
 
-        var manifest = fetchManifest(cfg)
+        var manifest = fetchManifest(cfg, region)
         val seen = readSeen(prefs)
 
         var pulled = 0
         var merged = 0
         for (entry in manifest.devices) {
             if (entry.id == me) continue
-            val (p, m, maxSeq) = pullDevice(db, cfg, entry, seen[entry.id])
+            val (p, m, maxSeq) = pullDevice(db, cfg, region, entry, seen[entry.id])
             pulled += p
             merged += m
             if (maxSeq != null) rememberSeen(prefs, entry.id, maxSeq)
@@ -226,7 +258,10 @@ object OssSync {
         if (pushed > 0 || mine.shards.isEmpty()) {
             val now = nowUnix()
             val seq = mine.nextSeq
-            pushShard(cfg, me, seq, DevicePayload(device = me, updatedAt = now, sessions = pending))
+            pushShard(
+                cfg, region, me, seq,
+                DevicePayload(device = me, updatedAt = now, sessions = pending),
+            )
             // 推送成功后才置脏标记，失败则下次重试
             markSynced(db, pending)
 
@@ -238,7 +273,7 @@ object OssSync {
             )
             // 分片过多时压缩：把所有分片并成一个新分片，旧分片成为孤儿对象
             if (mine.shards.size > MAX_SHARDS) {
-                mine = compactDevice(cfg, me, mine) ?: mine
+                mine = compactDevice(cfg, region, me, mine) ?: mine
             }
 
             manifest = manifest.upsert(mine)
@@ -246,7 +281,7 @@ object OssSync {
             // 对端永远发现不了这批数据（孤儿分片），等于静默丢数据。
             // 回滚后下次重试会再写一个新分片，对端按 (startedAt, roundType) 去重。
             try {
-                pushManifest(cfg, manifest)
+                pushManifest(cfg, region, manifest)
             } catch (e: Exception) {
                 runCatching { setSynced(db, pending, 0) }
                 throw e
@@ -254,7 +289,7 @@ object OssSync {
             prefs.edit().putLong(K_LAST_PUSHED, now).apply()
         }
 
-        saveState(context, cfg, db)
+        saveState(context, cfg, region, db)
         Result(
             pushed = pushed,
             pulled = pulled,
@@ -269,10 +304,15 @@ object OssSync {
      * 新分片序号取 `nextSeq`（仍是最大值），对端按 `seq > seen` 规则会下载它。
      * 旧分片不删除（COS 删除要额外请求，且孤儿对象只占存储不产生流量）。
      */
-    private fun compactDevice(cfg: Config, me: String, entry: DeviceEntry): DeviceEntry? {
+    private fun compactDevice(
+        cfg: Config,
+        region: String,
+        me: String,
+        entry: DeviceEntry,
+    ): DeviceEntry? {
         val all = ArrayList<SyncSession>()
         for (seq in entry.shards) {
-            fetchShard(cfg, me, seq)?.let { all.addAll(it.sessions) }
+            fetchShard(cfg, region, me, seq)?.let { all.addAll(it.sessions) }
         }
         if (all.isEmpty()) return null
 
@@ -287,7 +327,10 @@ object OssSync {
 
         val seq = entry.nextSeq
         val now = nowUnix()
-        pushShard(cfg, me, seq, DevicePayload(device = me, updatedAt = now, sessions = sessions))
+        pushShard(
+            cfg, region, me, seq,
+            DevicePayload(device = me, updatedAt = now, sessions = sessions),
+        )
         return entry.copy(updatedAt = now, shards = listOf(seq), nextSeq = seq + 1)
     }
 
@@ -297,19 +340,20 @@ object OssSync {
         val db = Db(context)
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val me = deviceId()
-        val manifest = fetchManifest(cfg)
+        val region = resolveRegion(prefs, cfg)
+        val manifest = fetchManifest(cfg, region)
         val seen = readSeen(prefs)
 
         var pulled = 0
         var merged = 0
         for (entry in manifest.devices) {
             if (entry.id == me) continue
-            val (p, m, maxSeq) = pullDevice(db, cfg, entry, seen[entry.id])
+            val (p, m, maxSeq) = pullDevice(db, cfg, region, entry, seen[entry.id])
             pulled += p
             merged += m
             if (maxSeq != null) rememberSeen(prefs, entry.id, maxSeq)
         }
-        saveState(context, cfg, db)
+        saveState(context, cfg, region, db)
         Result(0, pulled, merged, "已拉取：$pulled 条，本地新增 $merged 条")
     }
 
@@ -319,7 +363,8 @@ object OssSync {
         val db = Db(context)
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val me = deviceId()
-        var manifest = fetchManifest(cfg)
+        val region = resolveRegion(prefs, cfg)
+        var manifest = fetchManifest(cfg, region)
 
         val pending = readPendingPush(db)
         val pushed = pending.size
@@ -328,7 +373,10 @@ object OssSync {
         if (pushed > 0 || mine.shards.isEmpty()) {
             val now = nowUnix()
             val seq = mine.nextSeq
-            pushShard(cfg, me, seq, DevicePayload(device = me, updatedAt = now, sessions = pending))
+            pushShard(
+                cfg, region, me, seq,
+                DevicePayload(device = me, updatedAt = now, sessions = pending),
+            )
             markSynced(db, pending)
 
             mine = mine.copy(
@@ -338,20 +386,20 @@ object OssSync {
                 nextSeq = seq + 1,
             )
             if (mine.shards.size > MAX_SHARDS) {
-                mine = compactDevice(cfg, me, mine) ?: mine
+                mine = compactDevice(cfg, region, me, mine) ?: mine
             }
 
             manifest = manifest.upsert(mine)
             // manifest 写失败必须回滚脏标记，否则分片成为孤儿、对端永远发现不了
             try {
-                pushManifest(cfg, manifest)
+                pushManifest(cfg, region, manifest)
             } catch (e: Exception) {
                 runCatching { setSynced(db, pending, 0) }
                 throw e
             }
             prefs.edit().putLong(K_LAST_PUSHED, now).apply()
         }
-        saveState(context, cfg, db)
+        saveState(context, cfg, region, db)
         Result(pushed, 0, 0, "已推送 $pushed 条")
     }
 
@@ -365,8 +413,9 @@ object OssSync {
             if (!cfg.isConfigured || !cfg.enabled) return@withContext null
             val db = Db(context)
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val region = resolveRegion(prefs, cfg)
 
-            val remoteEtag = headEtag(cfg, MANIFEST_KEY)
+            val remoteEtag = headEtag(cfg, region, MANIFEST_KEY)
             val lastEtag = prefs.getString(K_LAST_ETAG, null)
             val localFp = localFingerprint(db)
             val lastFp = prefs.getString(K_LAST_FP, null)
@@ -615,15 +664,17 @@ object OssSync {
 
     private fun open(
         cfg: Config,
+        region: String,
         key: String,
         method: String,
         contentType: String = "",
     ): HttpURLConnection {
         val uriPath = "/$key"
+        val host = cfg.hostIn(region)
         // 参与签名的头必须与实际发送的头完全一致
         val headerPairs = buildList {
             if (contentType.isNotEmpty()) add("content-type" to contentType)
-            add("host" to cfg.host)
+            add("host" to host)
         }
         val auth = cosAuthorization(
             cfg.keyId,
@@ -633,7 +684,7 @@ object OssSync {
             "",
             headerPairs,
         )
-        val conn = URL(cfg.urlFor(key)).openConnection() as HttpURLConnection
+        val conn = URL(cfg.urlIn(region, key)).openConnection() as HttpURLConnection
         conn.requestMethod = method
         conn.connectTimeout = 20_000
         conn.readTimeout = 30_000
@@ -643,8 +694,8 @@ object OssSync {
     }
 
     /** 读取对象，返回 (bytes, etag)；不存在时 (null, null)。 */
-    private fun getObject(cfg: Config, key: String): Pair<ByteArray?, String?> {
-        val conn = open(cfg, key, "GET")
+    private fun getObject(cfg: Config, region: String, key: String): Pair<ByteArray?, String?> {
+        val conn = open(cfg, region, key, "GET")
         try {
             if (conn.responseCode == 404) return null to null
             if (conn.responseCode !in 200..299) {
@@ -658,8 +709,8 @@ object OssSync {
     }
 
     /** HEAD 只取 ETag，不产生下行流量。 */
-    private fun headEtag(cfg: Config, key: String): String? {
-        val conn = open(cfg, key, "HEAD")
+    private fun headEtag(cfg: Config, region: String, key: String): String? {
+        val conn = open(cfg, region, key, "HEAD")
         try {
             if (conn.responseCode == 404) return null
             if (conn.responseCode !in 200..299) return null
@@ -669,8 +720,8 @@ object OssSync {
         }
     }
 
-    private fun putObject(cfg: Config, key: String, body: ByteArray) {
-        val conn = open(cfg, key, "PUT", "application/json")
+    private fun putObject(cfg: Config, region: String, key: String, body: ByteArray) {
+        val conn = open(cfg, region, key, "PUT", "application/json")
         try {
             conn.doOutput = true
             conn.outputStream.use { it.write(body) }
@@ -687,15 +738,96 @@ object OssSync {
         return stream?.bufferedReader()?.use { it.readText() }.orEmpty()
     }
 
-    private fun fetchManifest(cfg: Config): Manifest {
-        val (raw, _) = getObject(cfg, MANIFEST_KEY)
+    /**
+     * 判断桶是否存在于指定地域（HEAD 桶根路径，零下行流量）。
+     *
+     * 返回 200 = 存在且有权限；403 = 存在但无权限；404 = 该地域没有这个桶。
+     */
+    private fun headBucket(cfg: Config, region: String): Int {
+        val host = cfg.hostIn(region)
+        val auth = cosAuthorization(
+            cfg.keyId,
+            cfg.keySecret,
+            "head",
+            "/",
+            "",
+            listOf("host" to host),
+        )
+        val conn = URL("https://$host/").openConnection() as HttpURLConnection
+        conn.requestMethod = "HEAD"
+        conn.connectTimeout = 10_000
+        conn.readTimeout = 10_000
+        conn.setRequestProperty("Authorization", auth)
+        return try {
+            conn.responseCode
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /**
+     * 探测桶所在地域。
+     *
+     * COS 的桶名不是全局唯一的，必须配合地域才能定位。用户只填桶名时，
+     * 逐个候选地域发一次 HEAD，命中即停。
+     *
+     * 密钥完全无效时所有地域都会返回 403，无法区分，所以优先返回 200 的地域；
+     * 只有全部是 403 时才退回第一个 403 的地域（桶大概率在那里，只是权限不足）。
+     */
+    private fun detectRegion(cfg: Config): String {
+        var forbidden: String? = null
+        for (region in CANDIDATE_REGIONS) {
+            val code = runCatching { headBucket(cfg, region) }.getOrDefault(404)
+            when {
+                code in 200..299 -> return region
+                code == 403 && forbidden == null -> forbidden = region
+            }
+        }
+        forbidden?.let { return it }
+        throw IOException(
+            "在常见地域都找不到桶 ${cfg.bucketName}。" +
+                "请确认桶名包含 APPID 后缀（如 my-pomotroid-1305415837）。"
+        )
+    }
+
+    /**
+     * 解析出可用地域：优先用配置里的，否则自动探测。
+     *
+     * 探测结果会缓存到 SharedPreferences（`region_cache`），避免每次同步都
+     * 重新扫一遍候选地域（19 次 HEAD 请求）。桶名或密钥变化时缓存自动失效。
+     */
+    private fun resolveRegion(
+        prefs: android.content.SharedPreferences,
+        cfg: Config,
+    ): String {
+        cfg.region?.let { return it }
+        val cacheKey = "${cfg.bucketName}|${cfg.keyId}"
+        val cached = prefs.getString(K_REGION_CACHE, null)
+        if (cached != null) {
+            val i = cached.indexOf('|')
+            if (i > 0 && cached.substring(0, i) == cacheKey) {
+                return cached.substring(i + 1)
+            }
+        }
+        val region = detectRegion(cfg)
+        prefs.edit().putString(K_REGION_CACHE, "$cacheKey|$region").apply()
+        return region
+    }
+
+    private fun fetchManifest(cfg: Config, region: String): Manifest {
+        val (raw, _) = getObject(cfg, region, MANIFEST_KEY)
         if (raw == null) return Manifest()
         return runCatching { json.decodeFromString<Manifest>(String(raw, Charsets.UTF_8)) }
             .getOrDefault(Manifest())
     }
 
-    private fun pushManifest(cfg: Config, manifest: Manifest) {
-        putObject(cfg, MANIFEST_KEY, json.encodeToString(Manifest.serializer(), manifest).toByteArray())
+    private fun pushManifest(cfg: Config, region: String, manifest: Manifest) {
+        putObject(
+            cfg,
+            region,
+            MANIFEST_KEY,
+            json.encodeToString(Manifest.serializer(), manifest).toByteArray(),
+        )
     }
 
     private fun shardKey(id: String, seq: Int) = "$DEVICE_PREFIX$id/$seq.json"
@@ -703,22 +835,23 @@ object OssSync {
     /** 旧版（单文件全量）设备文件的 key，仅用于升级时回退读取。 */
     private fun legacyDeviceKey(id: String) = "$DEVICE_PREFIX$id.json"
 
-    private fun fetchShard(cfg: Config, id: String, seq: Int): DevicePayload? {
-        val raw = getObject(cfg, shardKey(id, seq)).first ?: return null
+    private fun fetchShard(cfg: Config, region: String, id: String, seq: Int): DevicePayload? {
+        val raw = getObject(cfg, region, shardKey(id, seq)).first ?: return null
         return runCatching { json.decodeFromString<DevicePayload>(String(raw, Charsets.UTF_8)) }
             .getOrNull()
     }
 
     /** 读取旧版单文件设备数据（升级兼容）。 */
-    private fun fetchLegacyDevice(cfg: Config, id: String): DevicePayload? {
-        val raw = getObject(cfg, legacyDeviceKey(id)).first ?: return null
+    private fun fetchLegacyDevice(cfg: Config, region: String, id: String): DevicePayload? {
+        val raw = getObject(cfg, region, legacyDeviceKey(id)).first ?: return null
         return runCatching { json.decodeFromString<DevicePayload>(String(raw, Charsets.UTF_8)) }
             .getOrNull()
     }
 
-    private fun pushShard(cfg: Config, id: String, seq: Int, payload: DevicePayload) {
+    private fun pushShard(cfg: Config, region: String, id: String, seq: Int, payload: DevicePayload) {
         putObject(
             cfg,
+            region,
             shardKey(id, seq),
             json.encodeToString(DevicePayload.serializer(), payload).toByteArray(),
         )
@@ -728,9 +861,9 @@ object OssSync {
     // 状态与工具
     // -----------------------------------------------------------------------
 
-    private fun saveState(context: Context, cfg: Config, db: Db) {
+    private fun saveState(context: Context, cfg: Config, region: String, db: Db) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val etag = runCatching { headEtag(cfg, MANIFEST_KEY) }.getOrNull()
+        val etag = runCatching { headEtag(cfg, region, MANIFEST_KEY) }.getOrNull()
         prefs.edit()
             .putString(K_LAST_ETAG, etag)
             .putString(K_LAST_FP, localFingerprint(db))

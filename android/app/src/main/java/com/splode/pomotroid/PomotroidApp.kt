@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
 import com.splode.pomotroid.data.Db
+import com.splode.pomotroid.reminder.ReminderScheduler
 import com.splode.pomotroid.settings.Settings
 import com.splode.pomotroid.settings.SettingsStore
 import com.splode.pomotroid.sync.OssSync
@@ -46,10 +47,29 @@ class PomotroidApp : Application() {
             settingsStore.flow.collect { s ->
                 _settings.value = s
                 timerEngine.updateSettings(s)
+                // 强提醒相关设置变化后重新评估空闲督促循环：
+                // 关掉强提醒要停掉循环，改间隔要按新间隔走，改静默时段要重新判断。
+                ReminderScheduler.refreshIdleLoop(
+                    this@PomotroidApp,
+                    s,
+                    timerRunning = timerEngine.isRunning(),
+                )
             }
         }
         timerEngine.initIdle()
         startSyncLoop()
+
+        // 启动即进入空闲督促循环：只要没在计时、也不在静默时段，
+        // 就应该被定期督促开始工作，而不是必须等一个番茄自然结束。
+        // 延迟几秒，让工作日缓存先填好（静默时段判断依赖它）。
+        appScope.launch {
+            kotlinx.coroutines.delay(5_000)
+            ReminderScheduler.refreshIdleLoop(
+                this@PomotroidApp,
+                _settings.value,
+                timerRunning = timerEngine.isRunning(),
+            )
+        }
     }
 
     /**

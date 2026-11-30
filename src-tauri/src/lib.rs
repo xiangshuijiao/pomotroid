@@ -275,6 +275,22 @@ pub fn run() {
                 });
             }
 
+            // --- 空闲督促：启动即进入提醒循环 ---
+            //
+            // 用户诉求：只要没在计时、也不在静默时段，就应该被定期督促开始工作，
+            // 而不是必须等一个番茄自然结束才进入循环。否则刚启动软件时永远
+            // 收不到提醒，用户就一直拖着不开始。
+            //
+            // 延迟几秒再启动，让工作日缓存先填好（静默时段判断依赖它）。
+            {
+                let app_handle = app.handle().clone();
+                let settings = initial_settings.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(5));
+                    crate::reminder::refresh_idle_loop(&app_handle, &settings);
+                });
+            }
+
             // --- 云同步：启动时同步一次 + 定时轮询拉取其他设备的数据 ---
             {
                 let app_handle = app.handle().clone();
