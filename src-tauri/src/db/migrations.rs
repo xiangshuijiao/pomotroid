@@ -90,6 +90,57 @@ const MIGRATION_6: &str = "
     INSERT INTO schema_version VALUES (6);
 ";
 
+/// 为 `sessions` 增加 `synced` 脏标记列。
+///
+/// 云同步原来用 `started_at > last_pushed_ts` 判断「本地新增」，但番茄是
+/// **开始时就插入**（completed=0）并立刻推送的，`last_pushed_ts` 随即被推到
+/// 当前时间；番茄**结束时**只 `UPDATE completed=1`，`started_at` 不变，
+/// 于是这条记录永远落在 `started_at > last_pushed_ts` 之外，完成状态再也
+/// 推不出去。对端只收到 completed=0 的记录，被所有统计查询过滤掉 ——
+/// 这就是「两台设备各玩各的、记录不合并」的根因。
+///
+/// 改为显式脏标记：任何写入（插入/完成/删除）都把 `synced` 置 0，
+/// 推送成功后置 1。这样完成状态、删除操作都能正确同步。
+///
+/// 注意：`ALTER TABLE ... ADD COLUMN` 在列已存在时会报错，且 SQLite 不支持
+/// `ADD COLUMN IF NOT EXISTS`，因此这里在 Rust 侧先探测列是否存在。
+const MIGRATION_7_ADD_COLUMN: &str = "
+    ALTER TABLE sessions ADD COLUMN synced INTEGER NOT NULL DEFAULT 0;
+";
+
+const MIGRATION_7_FINISH: &str = "
+    CREATE INDEX IF NOT EXISTS idx_sessions_synced ON sessions(synced);
+    INSERT INTO schema_version VALUES (7);
+";
+
+/// 无 `sessions` 表时只记录版本号。
+const MIGRATION_7_NO_TABLE: &str = "
+    INSERT INTO schema_version VALUES (7);
+";
+
+/// 同步后端从阿里云 OSS 换成腾讯云 COS，且设备文件从「单文件覆盖」改为
+/// 「追加式分片」。旧状态必须清掉，否则会静默失效：
+///
+/// - `sync_seen_devices` 旧格式是 `{"设备": updated_at 时间戳}`，
+///   新格式是 `{"设备": 分片序号}`。时间戳（如 1796007620）会被当成
+///   分片序号，导致 `seq > seen` 把所有分片都过滤掉 —— 永远拉不到数据。
+/// - `sync_last_etag` / `sync_last_fingerprint` 指向旧后端的对象，
+///   留着会让「无变化就跳过」误判。
+/// - 旧的阿里云 AccessKey 在 COS 下必然签名失败，清空让用户重填。
+///   Bucket 名保留（用户可能同名），Endpoint 清空走默认地域。
+const MIGRATION_8: &str = "
+    DELETE FROM settings WHERE key IN (
+        'sync_seen_devices',
+        'sync_last_etag',
+        'sync_last_fingerprint',
+        'sync_last_pushed_ts',
+        'sync_access_key_id',
+        'sync_access_key_secret',
+        'sync_endpoint'
+    );
+    INSERT INTO schema_version VALUES (8);
+";
+
 /// Apply any pending migrations. Each migration is wrapped in a transaction
 /// so a partial failure leaves the database unchanged.
 pub fn run(conn: &Connection) -> Result<()> {
@@ -131,6 +182,42 @@ pub fn run(conn: &Connection) -> Result<()> {
         log::info!("[db/migrations] MIGRATION_6 complete");
     }
 
+    if version < 7 {
+        log::info!("[db/migrations] applying MIGRATION_7: add sessions.synced dirty flag");
+        // 老库可能没有 sessions 表（例如只跑过部分迁移的测试库），
+        // 先探测再决定是否加列，避免 ALTER TABLE 报错。
+        let has_sessions: bool = conn.query_row(
+            "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type='table' AND name='sessions'",
+            [],
+            |r| r.get(0),
+        )?;
+        let has_synced: bool = if has_sessions {
+            conn.query_row(
+                "SELECT COUNT(*) > 0 FROM pragma_table_info('sessions') WHERE name='synced'",
+                [],
+                |r| r.get(0),
+            )?
+        } else {
+            false
+        };
+        if has_sessions && !has_synced {
+            conn.execute_batch(&format!(
+                "BEGIN; {MIGRATION_7_ADD_COLUMN} {MIGRATION_7_FINISH} COMMIT;"
+            ))?;
+        } else if has_sessions {
+            conn.execute_batch(&format!("BEGIN; {MIGRATION_7_FINISH} COMMIT;"))?;
+        } else {
+            conn.execute_batch(&format!("BEGIN; {MIGRATION_7_NO_TABLE} COMMIT;"))?;
+        }
+        log::info!("[db/migrations] MIGRATION_7 complete");
+    }
+
+    if version < 8 {
+        log::info!("[db/migrations] applying MIGRATION_8: reset sync state for COS + sharded layout");
+        conn.execute_batch(&format!("BEGIN; {MIGRATION_8} COMMIT;"))?;
+        log::info!("[db/migrations] MIGRATION_8 complete");
+    }
+
     Ok(())
 }
 
@@ -166,7 +253,50 @@ mod tests {
         let v: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 6);
+        assert_eq!(v, 8);
+    }
+
+    /// 升级到 8 时必须清掉旧同步状态，否则旧 `seen_devices` 的时间戳会被
+    /// 当成分片序号，`seq > seen` 把所有分片过滤掉，永远拉不到数据。
+    #[test]
+    fn migration_8_clears_legacy_sync_state() {
+        let conn = Connection::open_in_memory().unwrap();
+        // 先建到版本 7 的库
+        run(&conn).unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES
+                ('sync_seen_devices', '{\"phone\":1796007620}'),
+                ('sync_last_etag', '\"ABC\"'),
+                ('sync_last_fingerprint', '26:1796007571'),
+                ('sync_last_pushed_ts', '1796007607'),
+                ('sync_access_key_id', 'LTAI5tOldAliyun'),
+                ('sync_access_key_secret', 'oldsecret'),
+                ('sync_endpoint', 'oss-cn-hangzhou.aliyuncs.com'),
+                ('sync_bucket', 'my-pomotroid')",
+            [],
+        )
+        .unwrap();
+        // 回退版本号，模拟从 7 升级
+        conn.execute("DELETE FROM schema_version WHERE version = 8", []).unwrap();
+        run(&conn).unwrap();
+
+        let left: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM settings WHERE key IN (
+                    'sync_seen_devices','sync_last_etag','sync_last_fingerprint',
+                    'sync_last_pushed_ts','sync_access_key_id','sync_access_key_secret',
+                    'sync_endpoint')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0, "旧同步状态必须被清空");
+
+        // Bucket 名保留，用户不必重填
+        let bucket: String = conn
+            .query_row("SELECT value FROM settings WHERE key='sync_bucket'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(bucket, "my-pomotroid");
     }
 
     #[test]

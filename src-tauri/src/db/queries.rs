@@ -14,8 +14,8 @@ pub fn insert_session(
 ) -> Result<i64> {
     let started_at = unix_now();
     conn.execute(
-        "INSERT INTO sessions (started_at, round_type, duration_secs, completed)
-         VALUES (?1, ?2, ?3, 0)",
+        "INSERT INTO sessions (started_at, round_type, duration_secs, completed, synced)
+         VALUES (?1, ?2, ?3, 0, 0)",
         params![started_at, round_type, duration_secs],
     )?;
     let id = conn.last_insert_rowid();
@@ -24,13 +24,16 @@ pub fn insert_session(
 }
 
 /// Updates a session when the round ends (by completion or skip).
+///
+/// 必须同时把 `synced` 置 0：完成状态本身就是要同步的内容，
+/// 否则对端永远只看到 completed=0 的记录。
 pub fn complete_session(
     conn: &Connection,
     session_id: i64,
     completed: bool,
 ) -> Result<()> {
     conn.execute(
-        "UPDATE sessions SET ended_at = ?1, completed = ?2 WHERE id = ?3",
+        "UPDATE sessions SET ended_at = ?1, completed = ?2, synced = 0 WHERE id = ?3",
         params![unix_now(), completed as i64, session_id],
     )?;
     log::debug!("[db] session ended: id={session_id} completed={completed}");
@@ -41,6 +44,8 @@ pub fn complete_session(
 ///
 /// 与 `insert_session` 的区别是不使用「当前时间」，因为同步过来的记录
 /// 必须保持它原本发生的时间，否则热力图会全部堆到今天。
+///
+/// `synced` 直接置 1：这条记录刚从云端拉下来，不需要再推回去。
 pub fn insert_session_full(
     conn: &Connection,
     started_at: i64,
@@ -49,8 +54,8 @@ pub fn insert_session_full(
     completed: bool,
 ) -> Result<i64> {
     conn.execute(
-        "INSERT INTO sessions (started_at, ended_at, round_type, duration_secs, completed)
-         VALUES (?1, ?1, ?2, ?3, ?4)",
+        "INSERT INTO sessions (started_at, ended_at, round_type, duration_secs, completed, synced)
+         VALUES (?1, ?1, ?2, ?3, ?4, 1)",
         params![started_at, round_type, duration_secs, completed as i64],
     )?;
     Ok(conn.last_insert_rowid())

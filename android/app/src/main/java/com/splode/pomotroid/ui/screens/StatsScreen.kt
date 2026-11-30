@@ -398,33 +398,39 @@ private fun PeriodBars(
         .coerceAtLeast(stat.peakDayRounds)
 
     Column {
+        // 柱子区域：固定高度，标签不参与其中，零值柱基线必然齐平
         Row(
             modifier = Modifier.fillMaxWidth().height(90.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
-            values.forEachIndexed { i, v ->
-                Column(
-                    modifier = Modifier.weight(1f),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Bottom,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height((4 + (v.toFloat() / max) * 62).dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(if (v > 0) accent else track)
+            values.forEach { v ->
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height((4 + (v.toFloat() / max) * 62).dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(if (v > 0) accent else track)
+                )
+            }
+        }
+        // 标签放在柱子区域**之外**的独立一行。
+        // 若把标签塞进每根柱子的列里，标签高度会挤占柱高，
+        // 零值柱的灰色基线就会被顶起来、高低不齐。
+        Spacer(Modifier.height(3.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            labels.forEach { label ->
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    Text(
+                        label,
+                        fontSize = 7.sp,
+                        color = track.copy(alpha = 0.9f),
+                        maxLines = 1,
+                        softWrap = false,
                     )
-                    if (labels.getOrNull(i)?.isNotEmpty() == true) {
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            labels[i],
-                            fontSize = 7.sp,
-                            color = track.copy(alpha = 0.9f),
-                            maxLines = 1,
-                        )
-                    }
                 }
             }
         }

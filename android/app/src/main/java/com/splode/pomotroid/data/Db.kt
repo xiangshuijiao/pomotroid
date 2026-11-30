@@ -22,15 +22,51 @@ class Db(context: Context) : SQLiteOpenHelper(context, NAME, null, VERSION) {
                 ended_at      INTEGER,
                 round_type    TEXT NOT NULL CHECK(round_type IN ('work', 'short-break', 'long-break')),
                 duration_secs INTEGER NOT NULL CHECK(duration_secs > 0),
-                completed     INTEGER NOT NULL DEFAULT 0 CHECK(completed IN (0, 1))
+                completed     INTEGER NOT NULL DEFAULT 0 CHECK(completed IN (0, 1)),
+                synced        INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
         db.execSQL("CREATE INDEX idx_sessions_started_at ON sessions(started_at)")
         db.execSQL("CREATE INDEX idx_sessions_round_type ON sessions(round_type)")
+        db.execSQL("CREATE INDEX idx_sessions_synced ON sessions(synced)")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    /**
+     * 为 `sessions` 增加 `synced` 脏标记列。
+     *
+     * 云同步原来用 `started_at > last_pushed_ts` 判断「本地新增」，但番茄是
+     * **开始时就插入**（completed=0）并立刻推送的，`last_pushed_ts` 随即被推到
+     * 当前时间；番茄**结束时**只 `UPDATE completed=1`，`started_at` 不变，
+     * 于是这条记录永远落在 `started_at > last_pushed_ts` 之外，完成状态再也
+     * 推不出去。对端只收到 completed=0 的记录，被所有统计查询过滤掉 ——
+     * 这就是「两台设备各玩各的、记录不合并」的根因。
+     *
+     * 改为显式脏标记：任何写入（插入/完成）都把 `synced` 置 0，
+     * 推送成功后置 1。这样完成状态也能正确同步。
+     */
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE sessions ADD COLUMN synced INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("UPDATE sessions SET synced = 0")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_sessions_synced ON sessions(synced)")
+        }
+        if (oldVersion < 3) {
+            // 同步后端从阿里云 OSS 换成腾讯云 COS，且设备文件从「单文件覆盖」
+            // 改为「追加式分片」。旧状态必须清掉，否则会静默失效：
+            //
+            // - `seen_devices` 旧格式是 `设备:updated_at 时间戳`，新格式是
+            //   `设备:分片序号`。时间戳（如 1796007620）会被当成序号，
+            //   导致 `seq > seen` 把所有分片过滤掉 —— 永远拉不到数据。
+            // - `last_etag` / `last_fingerprint` 指向旧后端对象，留着会让
+            //   「无变化就跳过」误判。
+            //
+            // 注意：Android 的设置存在 DataStore（不是 SQLite 的 settings 表），
+            // 因此这里只处理 sessions 表；同步状态由 OssSync 在读取时按格式
+            // 自动丢弃（见 `readSeen` 的版本校验）。
+            db.execSQL("UPDATE sessions SET synced = 0")
+        }
+    }
 
     /** 开始一轮时插入一条未完成记录，返回行 id。 */
     fun insertSession(startedAt: Long, roundType: String, durationSecs: Int): Long {
@@ -39,15 +75,22 @@ class Db(context: Context) : SQLiteOpenHelper(context, NAME, null, VERSION) {
             put("round_type", roundType)
             put("duration_secs", durationSecs)
             put("completed", 0)
+            put("synced", 0)
         }
         return writableDatabase.insert("sessions", null, values)
     }
 
-    /** 自然结束时标记完成。 */
+    /**
+     * 自然结束时标记完成。
+     *
+     * 必须同时把 `synced` 置 0：完成状态本身就是要同步的内容，
+     * 否则对端永远只看到 completed=0 的记录。
+     */
     fun completeSession(id: Long, endedAt: Long) {
         val values = ContentValues().apply {
             put("ended_at", endedAt)
             put("completed", 1)
+            put("synced", 0)
         }
         writableDatabase.update("sessions", values, "id = ?", arrayOf(id.toString()))
     }
@@ -286,7 +329,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, NAME, null, VERSION) {
 
     companion object {
         private const val NAME = "pomotroid.db"
-        private const val VERSION = 1
+        private const val VERSION = 3
 
         fun todayString(): String {
             val c = Calendar.getInstance()

@@ -249,8 +249,15 @@
                 class:bar-empty={b.value === 0}
                 style="height: {Math.max(2, Math.round((b.value / scaleMax) * 100))}%"
               ></div>
-              <span class="bar-label">{b.label}</span>
             </div>
+          {/each}
+        </div>
+        <!-- 标签放在柱子区域**之外**的独立一行。
+             若把标签塞进每根柱子的列里，标签高度会挤占柱高，
+             零值柱的灰色基线就会被顶起来、高低不齐。 -->
+        <div class="bar-labels">
+          {#each bars as b}
+            <span class="bar-label">{b.label}</span>
           {/each}
         </div>
       </div>
@@ -408,7 +415,7 @@
   .chart-wrap {
     flex: 1;
     display: flex;
-    align-items: flex-end;
+    flex-direction: column;
     padding: 8px 0 0;
   }
 
@@ -417,7 +424,7 @@
     align-items: flex-end;
     gap: 2px;
     width: 100%;
-    height: 100%;
+    flex: 1;
     min-height: 160px;
   }
 
@@ -428,8 +435,22 @@
     align-items: center;
     justify-content: flex-end;
     height: 100%;
-    gap: 4px;
     min-width: 0;
+  }
+
+  /* 标签行与柱子行分离，标签高度不再挤占柱高，零值柱基线必然齐平 */
+  .bar-labels {
+    display: flex;
+    gap: 2px;
+    width: 100%;
+    margin-top: 4px;
+  }
+
+  .bar-labels .bar-label {
+    flex: 1;
+    min-width: 0;
+    text-align: center;
+    overflow: hidden;
   }
 
   .bar {
@@ -458,6 +479,7 @@
     color: var(--color-foreground-darker);
     white-space: nowrap;
     height: 12px;
+    line-height: 12px;
   }
 
   .empty {

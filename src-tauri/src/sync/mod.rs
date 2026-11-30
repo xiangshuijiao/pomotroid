@@ -1,32 +1,43 @@
-//! 阿里云 OSS 云同步。
+//! 腾讯云 COS 云同步。
 //!
-//! 公司网络只放行少数域名，GitHub 只能下载不能上传，因此改用阿里云 OSS
-//! 作为同步后端。
+//! 公司网络只放行少数域名，GitHub 只能下载不能上传，因此改用对象存储
+//! 作为同步后端。当前支持腾讯云 COS（公司可用），签名算法为
+//! `q-sign-algorithm=sha1`（COS 的 XML API 标准签名）。
 //!
 //! # 增量同步设计
 //!
 //! 早期实现是「单文件全量覆盖」：每次同步都上传整张 sessions 表，
 //! 数据越多流量越大，成本随使用时间线性增长。
 //!
-//! 现在改为**每设备独立文件 + 增量追加**：
+//! 现在改为**每设备独立分片 + 追加写入**：
 //!
 //! ```text
 //! pomotroid/
 //!   devices/
-//!     <device_id>.json     ← 每台设备只写自己的文件
-//!   manifest.json          ← 设备清单（含各设备最后写入时间）
+//!     <device_id>/
+//!       0.json             ← 第 0 批（分片）
+//!       1.json             ← 第 1 批
+//!       ...
+//!   manifest.json          ← 设备清单（含各设备的分片序号列表）
 //! ```
 //!
-//! - 上传时只写自己那个文件，且只包含**上次同步之后新增**的记录；
-//! - 拉取时先读 manifest（几百字节），只有某设备的 `updated_at` 变了才去拉它的文件；
-//! - 合并仍是按 `(started_at, round_type)` 去重的并集，幂等。
+//! - 上传时只写**新分片**，内容只含待同步（`synced = 0`）的记录；
+//! - 拉取时先读 manifest（几百字节），只下载 `seq > 已见序号` 的分片；
+//! - 合并按 `(started_at, round_type)` 去重，幂等。
 //!
-//! 这样单次同步的流量与「新增记录数」成正比，而不是与「历史总量」成正比。
+//! 关键点：**绝不能覆盖**设备文件。若每次推送都覆盖成「仅本批」，
+//! 对端离线期间错过的中间批次就永久丢失（手机整夜待机、电脑白天连续
+//! 完成多个番茄，醒来只看到最后一批）。追加式分片保证任何一批都不会丢。
+//!
+//! 分片数超过 [`MAX_SHARDS`] 时做一次压缩：把该设备所有分片合并成一个
+//! 新分片（序号取 `next_seq`，仍是最大值），旧分片成为孤儿对象——
+//! 只占存储、不产生流量，对端按 `seq > seen` 规则会直接下载压缩后的分片。
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use base64::Engine;
 use hmac::{Hmac, Mac};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use sha1::Sha1;
 
@@ -35,8 +46,10 @@ use crate::db::DbState;
 
 /// 设备清单文件。
 const MANIFEST_KEY: &str = "pomotroid/manifest.json";
-/// 每设备数据文件的前缀。
+/// 每设备数据分片的前缀。
 const DEVICE_PREFIX: &str = "pomotroid/devices/";
+/// 单设备分片数上限，超过则压缩成一个分片。
+const MAX_SHARDS: usize = 50;
 
 type HmacSha1 = Hmac<Sha1>;
 
@@ -46,13 +59,13 @@ type HmacSha1 = Hmac<Sha1>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncConfig {
-    /// AccessKey ID
+    /// SecretId
     pub access_key_id: String,
-    /// AccessKey Secret
+    /// SecretKey
     pub access_key_secret: String,
-    /// Bucket 名
+    /// Bucket 名，形如 `pomotroid-1250000000`（含 APPID 后缀）
     pub bucket: String,
-    /// Endpoint，如 `oss-cn-hangzhou.aliyuncs.com`
+    /// 地域，如 `ap-guangzhou`。留空时按 `ap-guangzhou` 处理。
     pub endpoint: String,
     /// 是否启用自动同步
     pub enabled: bool,
@@ -98,29 +111,37 @@ impl SyncConfig {
         !self.key_id().is_empty() && !self.key_secret().is_empty() && !self.bucket_name().is_empty()
     }
 
-    /// 去掉协议前缀与尾部斜杠，得到纯 host。
+    /// 地域（region），如 `ap-guangzhou`。
     ///
-    /// Endpoint 未填写时按 Bucket 所在区域自动推断：OSS 的 Bucket 域名
-    /// 形如 `bucket.oss-cn-hangzhou.aliyuncs.com`，因此从 Bucket 名无法推断区域，
-    /// 这里退化为默认的杭州区域，用户可在需要时显式填写。
-    fn host(&self) -> String {
+    /// 兼容用户直接粘贴完整域名（`pomotroid-1250000000.cos.ap-guangzhou.myqcloud.com`）
+    /// 或带协议前缀的写法，统一抽出 region 段。
+    fn region(&self) -> String {
         let raw = Self::sanitize(&self.endpoint);
         if raw.is_empty() {
-            return "oss-cn-hangzhou.aliyuncs.com".to_string();
+            return "ap-guangzhou".to_string();
         }
-        raw.trim_start_matches("https://")
+        let host = raw
+            .trim_start_matches("https://")
             .trim_start_matches("http://")
-            .trim_end_matches('/')
-            .to_string()
+            .trim_end_matches('/');
+        // 形如 <bucket>.cos.<region>.myqcloud.com
+        if let Some(rest) = host.split_once(".cos.").map(|(_, r)| r) {
+            if let Some((region, _)) = rest.split_once(".myqcloud.com") {
+                return region.to_string();
+            }
+        }
+        // 用户直接填了 region
+        host.to_string()
     }
 
-    fn object_url(&self) -> String {
-        format!("https://{}.{}/{}", self.bucket_name(), self.host(), MANIFEST_KEY)
+    /// COS 访问域名：`<bucket>.cos.<region>.myqcloud.com`。
+    fn host(&self) -> String {
+        format!("{}.cos.{}.myqcloud.com", self.bucket_name(), self.region())
     }
 
     /// 指定 key 的完整 URL。
     fn url_for(&self, key: &str) -> String {
-        format!("https://{}.{}/{}", self.bucket_name(), self.host(), key)
+        format!("https://{}/{}", self.host(), key)
     }
 }
 
@@ -158,7 +179,34 @@ pub struct DeviceEntry {
     /// 该设备最后一次写入的时间（Unix 秒）
     pub updated_at: i64,
     /// 该设备累计记录数，仅用于展示
+    #[serde(default)]
     pub count: usize,
+    /// 已写入的分片序号（升序）。对端只需下载 `seq > 自己已见的最大 seq`。
+    #[serde(default)]
+    pub shards: Vec<u32>,
+    /// 下一个可用分片序号
+    #[serde(default)]
+    pub next_seq: u32,
+}
+
+impl DeviceEntry {
+    fn new(id: String) -> Self {
+        Self {
+            id,
+            updated_at: 0,
+            count: 0,
+            shards: Vec::new(),
+            next_seq: 0,
+        }
+    }
+
+    /// 对端已见 `seen_seq` 时，还需要下载哪些分片。
+    fn shards_after(&self, seen_seq: Option<u32>) -> Vec<u32> {
+        match seen_seq {
+            None => self.shards.clone(),
+            Some(s) => self.shards.iter().copied().filter(|&q| q > s).collect(),
+        }
+    }
 }
 
 /// 设备清单。体积很小（每设备约 100 字节），每次同步都要读它。
@@ -181,7 +229,7 @@ impl Manifest {
     }
 }
 
-/// 单台设备的数据文件。
+/// 单台设备的一个数据分片。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DevicePayload {
     pub version: u32,
@@ -191,59 +239,149 @@ pub struct DevicePayload {
 }
 
 // ---------------------------------------------------------------------------
-// OSS 签名（V1，HMAC-SHA1）
+// 腾讯云 COS 签名（q-sign-algorithm=sha1）
 // ---------------------------------------------------------------------------
 
-fn now_rfc1123() -> String {
-    let now = std::time::SystemTime::now()
+fn now_unix_secs() -> i64 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs() as i64;
-    format_rfc1123(now)
+        .as_secs() as i64
 }
 
-/// 把 Unix 秒格式化为 `Wed, 21 Oct 2015 07:28:00 GMT`。
-fn format_rfc1123(unix: i64) -> String {
-    const DOW: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
-    const MON: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let days = unix.div_euclid(86_400);
-    let secs = unix.rem_euclid(86_400);
-    let (h, mi, s) = (secs / 3600, (secs % 3600) / 60, secs % 60);
-    let dow = DOW[(days.rem_euclid(7)) as usize];
+fn hmac_sha1_hex(key: &[u8], data: &[u8]) -> String {
+    let mut mac = HmacSha1::new_from_slice(key).expect("HMAC 接受任意长度密钥");
+    mac.update(data);
+    mac.finalize()
+        .into_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
 
-    // 民用历转换（Howard Hinnant 算法）
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
+fn sha1_hex(data: &[u8]) -> String {
+    use sha1::Digest;
+    let mut hasher = Sha1::new();
+    hasher.update(data);
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
 
-    format!(
-        "{dow}, {d:02} {} {y:04} {h:02}:{mi:02}:{s:02} GMT",
-        MON[(m - 1) as usize]
+/// RFC 3986 百分号编码（COS 要求大写十六进制，仅保留 `A-Za-z0-9-_.~`）。
+fn uri_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// 把 `(name, value)` 头列表编码成 COS 的 `HttpHeaders` 形式。
+///
+/// COS 要求：头名转小写、头名与头值都做 URL 编码、按头名排序、用 `&` 连接成
+/// `key1=value1&key2=value2`（**不是** HTTP 的 `key: value` 形式）。
+/// 头值**不**转小写（与官方 Go/Java SDK 一致，服务端按实际收到的值校验）。
+/// 同时返回 `q-header-list` 用的分号分隔头名列表。
+fn cos_headers(pairs: &[(&str, &str)]) -> (String, String) {
+    let mut items: Vec<(String, String)> = pairs
+        .iter()
+        .map(|(k, v)| (k.to_ascii_lowercase(), uri_encode(v)))
+        .collect();
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    let header_list = items
+        .iter()
+        .map(|(k, _)| k.clone())
+        .collect::<Vec<_>>()
+        .join(";");
+    let http_headers = items
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("&");
+    (http_headers, header_list)
+}
+
+/// 生成 COS 请求签名。
+///
+/// 参考 COS XML API「请求签名」文档：
+/// ```text
+/// SignKey     = HMAC-SHA1(SecretKey, KeyTime)
+/// HttpString  = method\nuri_path\nquery_string\nhttp_headers\n
+/// StringToSign= sha1\nKeyTime\nsha1(HttpString)\n
+/// Signature   = HMAC-SHA1(SignKey, StringToSign)
+/// ```
+/// 返回完整的 `Authorization` 头值。
+fn cos_authorization(
+    secret_id: &str,
+    secret_key: &str,
+    method: &str,
+    uri_path: &str,
+    query: &str,
+    header_pairs: &[(&str, &str)],
+) -> String {
+    let now = now_unix_secs();
+    // 签名有效期：现在 - 60s 到 现在 + 3600s，容忍设备时钟轻微偏差
+    let key_time = format!("{};{}", now - 60, now + 3600);
+    cos_authorization_at(
+        secret_id,
+        secret_key,
+        method,
+        uri_path,
+        query,
+        header_pairs,
+        &key_time,
     )
 }
 
-/// 生成 OSS V1 签名。
-fn sign(
-    secret: &str,
+/// 与 [`cos_authorization`] 相同，但显式传入 `KeyTime`，便于用固定向量做测试。
+fn cos_authorization_at(
+    secret_id: &str,
+    secret_key: &str,
     method: &str,
-    content_md5: &str,
-    content_type: &str,
-    date: &str,
-    canonical_resource: &str,
+    uri_path: &str,
+    query: &str,
+    header_pairs: &[(&str, &str)],
+    key_time: &str,
 ) -> String {
-    let to_sign = format!("{method}\n{content_md5}\n{content_type}\n{date}\n{canonical_resource}");
-    let mut mac = HmacSha1::new_from_slice(secret.as_bytes()).expect("HMAC 接受任意长度密钥");
-    mac.update(to_sign.as_bytes());
-    base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes())
+    let (http_headers, header_list) = cos_headers(header_pairs);
+    let sign_key = hmac_sha1_hex(secret_key.as_bytes(), key_time.as_bytes());
+    let http_string = format!(
+        "{}\n{uri_path}\n{query}\n{http_headers}\n",
+        method.to_ascii_lowercase()
+    );
+    let string_to_sign = format!(
+        "sha1\n{key_time}\n{}\n",
+        sha1_hex(http_string.as_bytes())
+    );
+    let signature = hmac_sha1_hex(sign_key.as_bytes(), string_to_sign.as_bytes());
+
+    format!(
+        "q-sign-algorithm=sha1&q-ak={secret_id}&q-sign-time={key_time}\
+         &q-key-time={key_time}&q-header-list={header_list}&q-url-param-list={param_list}\
+         &q-signature={signature}",
+        param_list = query_names(query),
+    )
+}
+
+/// 从 `k=v&k2=v2` 形式的查询串里抽出参数名（分号分隔、已排序）。
+fn query_names(query: &str) -> String {
+    if query.is_empty() {
+        return String::new();
+    }
+    let mut names: Vec<&str> = query
+        .split('&')
+        .filter_map(|p| p.split_once('=').map(|(k, _)| k))
+        .collect();
+    names.sort_unstable();
+    names.join(";")
 }
 
 fn client() -> reqwest::Client {
@@ -256,14 +394,20 @@ fn client() -> reqwest::Client {
 
 /// 读取远端对象。返回 (bytes, etag)；对象不存在时返回 (None, None)。
 async fn get_object(cfg: &SyncConfig, key: &str) -> Result<(Option<Vec<u8>>, Option<String>), String> {
-    let date = now_rfc1123();
-    let resource = format!("/{}/{}", cfg.bucket_name(), key);
-    let auth = sign(&cfg.key_secret(), "GET", "", "", &date, &resource);
+    let uri_path = format!("/{key}");
+    let host = cfg.host();
+    let auth = cos_authorization(
+        &cfg.key_id(),
+        &cfg.key_secret(),
+        "get",
+        &uri_path,
+        "",
+        &[("host", &host)],
+    );
 
     let resp = client()
         .get(cfg.url_for(key))
-        .header("Date", &date)
-        .header("Authorization", format!("OSS {}:{}", cfg.key_id(), auth))
+        .header("Authorization", auth)
         .send()
         .await
         .map_err(|e| format!("请求失败: {e}"))?;
@@ -274,7 +418,7 @@ async fn get_object(cfg: &SyncConfig, key: &str) -> Result<(Option<Vec<u8>>, Opt
     if !resp.status().is_success() {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
-        return Err(format!("OSS 返回 {status}: {body}"));
+        return Err(format!("COS 返回 {status}: {body}"));
     }
 
     let etag = resp
@@ -288,14 +432,20 @@ async fn get_object(cfg: &SyncConfig, key: &str) -> Result<(Option<Vec<u8>>, Opt
 
 /// 只取远端 ETag（HEAD 请求），不产生下行流量。
 async fn head_etag(cfg: &SyncConfig, key: &str) -> Result<Option<String>, String> {
-    let date = now_rfc1123();
-    let resource = format!("/{}/{}", cfg.bucket_name(), key);
-    let auth = sign(&cfg.key_secret(), "HEAD", "", "", &date, &resource);
+    let uri_path = format!("/{key}");
+    let host = cfg.host();
+    let auth = cos_authorization(
+        &cfg.key_id(),
+        &cfg.key_secret(),
+        "head",
+        &uri_path,
+        "",
+        &[("host", &host)],
+    );
 
     let resp = client()
         .head(cfg.url_for(key))
-        .header("Date", &date)
-        .header("Authorization", format!("OSS {}:{}", cfg.key_id(), auth))
+        .header("Authorization", auth)
         .send()
         .await
         .map_err(|e| format!("请求失败: {e}"))?;
@@ -304,7 +454,7 @@ async fn head_etag(cfg: &SyncConfig, key: &str) -> Result<Option<String>, String
         return Ok(None);
     }
     if !resp.status().is_success() {
-        return Err(format!("OSS 返回 {}", resp.status()));
+        return Err(format!("COS 返回 {}", resp.status()));
     }
     Ok(resp
         .headers()
@@ -315,15 +465,21 @@ async fn head_etag(cfg: &SyncConfig, key: &str) -> Result<Option<String>, String
 
 /// 写入远端对象。
 async fn put_object(cfg: &SyncConfig, key: &str, body: Vec<u8>) -> Result<(), String> {
-    let date = now_rfc1123();
-    let resource = format!("/{}/{}", cfg.bucket_name(), key);
+    let uri_path = format!("/{key}");
+    let host = cfg.host();
     let content_type = "application/json";
-    let auth = sign(&cfg.key_secret(), "PUT", "", content_type, &date, &resource);
+    let auth = cos_authorization(
+        &cfg.key_id(),
+        &cfg.key_secret(),
+        "put",
+        &uri_path,
+        "",
+        &[("content-type", content_type), ("host", &host)],
+    );
 
     let resp = client()
         .put(cfg.url_for(key))
-        .header("Date", &date)
-        .header("Authorization", format!("OSS {}:{}", cfg.key_id(), auth))
+        .header("Authorization", auth)
         .header("Content-Type", content_type)
         .body(body)
         .send()
@@ -333,7 +489,7 @@ async fn put_object(cfg: &SyncConfig, key: &str, body: Vec<u8>) -> Result<(), St
     if !resp.status().is_success() {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
-        return Err(format!("OSS 返回 {status}: {text}"));
+        return Err(format!("COS 返回 {status}: {text}"));
     }
     Ok(())
 }
@@ -351,19 +507,44 @@ async fn push_manifest(cfg: &SyncConfig, manifest: &Manifest) -> Result<(), Stri
     put_object(cfg, MANIFEST_KEY, body).await
 }
 
-fn device_key(id: &str) -> String {
+/// 某设备某个分片的对象 key。
+fn shard_key(id: &str, seq: u32) -> String {
+    format!("{DEVICE_PREFIX}{id}/{seq}.json")
+}
+
+/// 旧版（单文件全量）设备文件的 key，仅用于升级时回退读取。
+fn legacy_device_key(id: &str) -> String {
     format!("{DEVICE_PREFIX}{id}.json")
 }
 
-/// 读取某台设备的数据文件。
-async fn fetch_device(cfg: &SyncConfig, id: &str) -> Result<Option<DevicePayload>, String> {
-    let (raw, _) = get_object(cfg, &device_key(id)).await?;
+/// 读取某设备的一个分片。
+async fn fetch_shard(
+    cfg: &SyncConfig,
+    id: &str,
+    seq: u32,
+) -> Result<Option<DevicePayload>, String> {
+    let (raw, _) = get_object(cfg, &shard_key(id, seq)).await?;
     Ok(raw.and_then(|b| serde_json::from_slice::<DevicePayload>(&b).ok()))
 }
 
-async fn push_device(cfg: &SyncConfig, payload: &DevicePayload) -> Result<(), String> {
-    let body = serde_json::to_vec_pretty(payload).map_err(|e| e.to_string())?;
-    put_object(cfg, &device_key(&payload.device), body).await
+/// 读取旧版单文件设备数据（升级兼容）。
+async fn fetch_legacy_device(
+    cfg: &SyncConfig,
+    id: &str,
+) -> Result<Option<DevicePayload>, String> {
+    let (raw, _) = get_object(cfg, &legacy_device_key(id)).await?;
+    Ok(raw.and_then(|b| serde_json::from_slice::<DevicePayload>(&b).ok()))
+}
+
+/// 写入某设备的一个分片。
+async fn push_shard(
+    cfg: &SyncConfig,
+    id: &str,
+    seq: u32,
+    payload: &DevicePayload,
+) -> Result<(), String> {
+    let body = serde_json::to_vec(payload).map_err(|e| e.to_string())?;
+    put_object(cfg, &shard_key(id, seq), body).await
 }
 
 // ---------------------------------------------------------------------------
@@ -371,27 +552,47 @@ async fn push_device(cfg: &SyncConfig, payload: &DevicePayload) -> Result<(), St
 // ---------------------------------------------------------------------------
 
 /// 把远端记录并入本地，返回新增条数。
+///
+/// 去重键是 `(started_at, round_type)`，但**不能**只跳过已存在的键：
+/// 番茄开始时先插入 `completed = 0` 并推送，结束时只把本地改成 `completed = 1`。
+/// 若对端只收到过 `completed = 0` 的版本，它本地已有该键，简单跳过就会让
+/// 「完成」永远同步不过去，两端统计各算各的。因此已存在时要按需升级状态。
 fn merge_into_local(db: &DbState, remote: &[SyncSession]) -> Result<usize, String> {
     let conn = db.lock().map_err(|e| e.to_string())?;
 
-    // 用 (started_at, round_type) 作为去重键
-    let mut existing: HashSet<(i64, String)> = HashSet::new();
+    // 用 (started_at, round_type) 作为去重键，同时记下本地 completed 状态
+    let mut existing: HashMap<(i64, String), bool> = HashMap::new();
     {
         let mut stmt = conn
-            .prepare("SELECT started_at, round_type FROM sessions")
+            .prepare("SELECT started_at, round_type, completed FROM sessions")
             .map_err(|e| e.to_string())?;
         let rows = stmt
-            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            .query_map([], |r| {
+                Ok((
+                    (r.get::<_, i64>(0)?, r.get::<_, String>(1)?),
+                    r.get::<_, i64>(2)? == 1,
+                ))
+            })
             .map_err(|e| e.to_string())?;
         for row in rows.flatten() {
-            existing.insert(row);
+            existing.insert(row.0, row.1);
         }
     }
 
     let mut added = 0usize;
     for s in remote {
         let key = (s.started_at, s.round_type.clone());
-        if existing.contains(&key) {
+        if let Some(&local_completed) = existing.get(&key) {
+            // 本地是未完成、远端已完成 → 升级为已完成（不重复计数）
+            if s.completed && !local_completed {
+                conn.execute(
+                    "UPDATE sessions SET completed = 1, ended_at = ?1, synced = 1
+                      WHERE started_at = ?2 AND round_type = ?3",
+                    params![s.started_at + s.duration_secs, s.started_at, s.round_type],
+                )
+                .map_err(|e| e.to_string())?;
+                existing.insert(key, true);
+            }
             continue;
         }
         queries::insert_session_full(
@@ -402,7 +603,7 @@ fn merge_into_local(db: &DbState, remote: &[SyncSession]) -> Result<usize, Strin
             s.completed,
         )
         .map_err(|e| e.to_string())?;
-        existing.insert(key);
+        existing.insert(key, s.completed);
         added += 1;
     }
     Ok(added)
@@ -422,20 +623,54 @@ fn device_id() -> String {
     format!("{host}-{short}")
 }
 
+/// 拉取某设备自 `seen_seq` 之后的所有分片并合并。
+///
+/// 返回 (下载条数, 本地新增条数, 已见到的最大分片序号)。
+async fn pull_device(
+    db: &DbState,
+    cfg: &SyncConfig,
+    entry: &DeviceEntry,
+    seen_seq: Option<u32>,
+) -> Result<(usize, usize, Option<u32>), String> {
+    let mut pulled = 0usize;
+    let mut merged = 0usize;
+    let mut max_seq = seen_seq;
+
+    // 旧版单文件：manifest 里没有 shards 时回退读一次，保证升级后不丢历史数据
+    if entry.shards.is_empty() {
+        if let Some(payload) = fetch_legacy_device(cfg, &entry.id).await? {
+            pulled += payload.sessions.len();
+            merged += merge_into_local(db, &payload.sessions)?;
+        }
+        return Ok((pulled, merged, max_seq));
+    }
+
+    for seq in entry.shards_after(seen_seq) {
+        let Some(payload) = fetch_shard(cfg, &entry.id, seq).await? else {
+            // 分片被压缩清理掉了，跳过；压缩后的新分片序号更大，会被后续拉到
+            continue;
+        };
+        pulled += payload.sessions.len();
+        merged += merge_into_local(db, &payload.sessions)?;
+        max_seq = Some(max_seq.map_or(seq, |m| m.max(seq)));
+    }
+    Ok((pulled, merged, max_seq))
+}
+
 /// 双向增量同步。
 ///
-/// 1. 读 manifest（几百字节），找出哪些设备的数据比本地记录的新；
-/// 2. 只拉取这些设备的文件并合并；
-/// 3. 只把**本地新增**的记录写进自己的设备文件。
+/// 1. 读 manifest（几百字节），找出各设备还有哪些分片没拉过；
+/// 2. 只下载这些分片并合并；
+/// 3. 把本地待同步记录写成**新分片**（绝不覆盖旧分片）。
 pub async fn sync_now(db: DbState, cfg: SyncConfig) -> Result<SyncResult, String> {
     if !cfg.is_configured() {
-        return Err("请先填写 AccessKey 和 Bucket".to_string());
+        return Err("请先填写 SecretId、SecretKey 和 Bucket".to_string());
     }
 
     let me = device_id();
     let mut manifest = fetch_manifest(&cfg).await?;
 
-    // --- 拉取：只拉「比上次见到的更新」的设备 ---
+    // --- 拉取：只下载没见过的分片 ---
     let mut pulled = 0usize;
     let mut merged = 0usize;
     let seen = read_seen_devices(&db)?;
@@ -444,40 +679,54 @@ pub async fn sync_now(db: DbState, cfg: SyncConfig) -> Result<SyncResult, String
         if entry.id == me {
             continue;
         }
-        // 上次已经同步过这个版本就跳过，省一次下载
-        if seen.get(&entry.id) == Some(&entry.updated_at) {
-            continue;
-        }
-        if let Some(payload) = fetch_device(&cfg, &entry.id).await? {
-            pulled += payload.sessions.len();
-            merged += merge_into_local(&db, &payload.sessions)?;
-            remember_seen_device(&db, &entry.id, entry.updated_at)?;
+        let seen_seq = seen.get(&entry.id).copied();
+        let (p, m, max_seq) = pull_device(&db, &cfg, &entry, seen_seq).await?;
+        pulled += p;
+        merged += m;
+        if let Some(seq) = max_seq {
+            remember_seen_device(&db, &entry.id, seq)?;
         }
     }
 
-    // --- 推送：只上传本地新增的记录 ---
-    let last_pushed = read_last_pushed_ts(&db)?;
-    let new_sessions = read_local_since(&db, last_pushed)?;
-    let pushed = new_sessions.len();
+    // --- 推送：把待同步记录写成新分片 ---
+    let pending = read_pending_push(&db)?;
+    let pushed = pending.len();
+    let mut mine = manifest.find(&me).cloned().unwrap_or_else(|| DeviceEntry::new(me.clone()));
 
-    if pushed > 0 || manifest.find(&me).is_none() {
+    if pushed > 0 || mine.shards.is_empty() {
         let now = now_unix();
         let total = count_local(&db)?;
+        let seq = mine.next_seq;
         let payload = DevicePayload {
             version: 2,
             device: me.clone(),
             updated_at: now,
-            sessions: new_sessions,
+            sessions: pending.clone(),
         };
-        push_device(&cfg, &payload).await?;
+        push_shard(&cfg, &me, seq, &payload).await?;
+        // 推送成功后才置脏标记，失败则下次重试
+        mark_synced(&db, &pending)?;
 
-        manifest.upsert(DeviceEntry {
-            id: me.clone(),
-            updated_at: now,
-            count: total,
-        });
-        push_manifest(&cfg, &manifest).await?;
+        mine.shards.push(seq);
+        mine.next_seq = seq + 1;
+        mine.updated_at = now;
+        mine.count = total;
 
+        // 分片过多时压缩：把所有分片并成一个新分片，旧分片成为孤儿对象
+        if mine.shards.len() > MAX_SHARDS {
+            if let Some(compacted) = compact_device(&cfg, &me, &mine).await? {
+                mine = compacted;
+            }
+        }
+
+        manifest.upsert(mine);
+        // manifest 写失败必须回滚脏标记：否则分片已上传但清单没登记，
+        // 对端永远发现不了这批数据（孤儿分片），等于静默丢数据。
+        // 回滚后下次重试会再写一个新分片，对端按 (started_at, round_type) 去重。
+        if let Err(e) = push_manifest(&cfg, &manifest).await {
+            let _ = unmark_synced(&db, &pending);
+            return Err(e);
+        }
         write_setting(&db, "sync_last_pushed_ts", &now.to_string())?;
     }
 
@@ -489,10 +738,66 @@ pub async fn sync_now(db: DbState, cfg: SyncConfig) -> Result<SyncResult, String
     })
 }
 
+/// 把某设备的所有分片合并成一个新分片，返回更新后的清单条目。
+///
+/// 新分片序号取 `next_seq`（仍是最大值），对端按 `seq > seen` 规则会下载它。
+/// 旧分片不删除（COS 删除要额外请求，且孤儿对象只占存储不产生流量）。
+async fn compact_device(
+    cfg: &SyncConfig,
+    me: &str,
+    entry: &DeviceEntry,
+) -> Result<Option<DeviceEntry>, String> {
+    let mut all: Vec<SyncSession> = Vec::new();
+    for &seq in &entry.shards {
+        if let Some(p) = fetch_shard(cfg, me, seq).await? {
+            all.extend(p.sessions);
+        }
+    }
+    if all.is_empty() {
+        return Ok(None);
+    }
+    // 按 (started_at, round_type) 去重，保留 completed = true 的版本
+    let mut dedup: HashMap<(i64, String), SyncSession> = HashMap::new();
+    for s in all {
+        let key = (s.started_at, s.round_type.clone());
+        match dedup.get(&key) {
+            Some(prev) if prev.completed => {}
+            _ => {
+                dedup.insert(key, s);
+            }
+        }
+    }
+    let mut sessions: Vec<SyncSession> = dedup.into_values().collect();
+    sessions.sort_by_key(|s| s.started_at);
+
+    let seq = entry.next_seq;
+    let now = now_unix();
+    push_shard(
+        cfg,
+        me,
+        seq,
+        &DevicePayload {
+            version: 2,
+            device: me.to_string(),
+            updated_at: now,
+            sessions,
+        },
+    )
+    .await?;
+
+    Ok(Some(DeviceEntry {
+        id: me.to_string(),
+        updated_at: now,
+        count: entry.count,
+        shards: vec![seq],
+        next_seq: seq + 1,
+    }))
+}
+
 /// 只拉取（不推送）。
 pub async fn pull_only(db: DbState, cfg: SyncConfig) -> Result<SyncResult, String> {
     if !cfg.is_configured() {
-        return Err("请先填写 AccessKey 和 Bucket".to_string());
+        return Err("请先填写 SecretId、SecretKey 和 Bucket".to_string());
     }
     let me = device_id();
     let manifest = fetch_manifest(&cfg).await?;
@@ -501,13 +806,14 @@ pub async fn pull_only(db: DbState, cfg: SyncConfig) -> Result<SyncResult, Strin
     let mut pulled = 0usize;
     let mut merged = 0usize;
     for entry in manifest.devices {
-        if entry.id == me || seen.get(&entry.id) == Some(&entry.updated_at) {
+        if entry.id == me {
             continue;
         }
-        if let Some(payload) = fetch_device(&cfg, &entry.id).await? {
-            pulled += payload.sessions.len();
-            merged += merge_into_local(&db, &payload.sessions)?;
-            remember_seen_device(&db, &entry.id, entry.updated_at)?;
+        let (p, m, max_seq) = pull_device(&db, &cfg, &entry, seen.get(&entry.id).copied()).await?;
+        pulled += p;
+        merged += m;
+        if let Some(seq) = max_seq {
+            remember_seen_device(&db, &entry.id, seq)?;
         }
     }
 
@@ -522,34 +828,50 @@ pub async fn pull_only(db: DbState, cfg: SyncConfig) -> Result<SyncResult, Strin
 /// 只推送本地新增（不拉取）。
 pub async fn push_only(db: DbState, cfg: SyncConfig) -> Result<SyncResult, String> {
     if !cfg.is_configured() {
-        return Err("请先填写 AccessKey 和 Bucket".to_string());
+        return Err("请先填写 SecretId、SecretKey 和 Bucket".to_string());
     }
     let me = device_id();
     let mut manifest = fetch_manifest(&cfg).await?;
 
-    let last_pushed = read_last_pushed_ts(&db)?;
-    let new_sessions = read_local_since(&db, last_pushed)?;
-    let pushed = new_sessions.len();
+    let pending = read_pending_push(&db)?;
+    let pushed = pending.len();
+    let mut mine = manifest.find(&me).cloned().unwrap_or_else(|| DeviceEntry::new(me.clone()));
 
-    if pushed > 0 || manifest.find(&me).is_none() {
+    if pushed > 0 || mine.shards.is_empty() {
         let now = now_unix();
         let total = count_local(&db)?;
-        push_device(
+        let seq = mine.next_seq;
+        push_shard(
             &cfg,
+            &me,
+            seq,
             &DevicePayload {
                 version: 2,
                 device: me.clone(),
                 updated_at: now,
-                sessions: new_sessions,
+                sessions: pending.clone(),
             },
         )
         .await?;
-        manifest.upsert(DeviceEntry {
-            id: me,
-            updated_at: now,
-            count: total,
-        });
-        push_manifest(&cfg, &manifest).await?;
+        mark_synced(&db, &pending)?;
+
+        mine.shards.push(seq);
+        mine.next_seq = seq + 1;
+        mine.updated_at = now;
+        mine.count = total;
+
+        if mine.shards.len() > MAX_SHARDS {
+            if let Some(compacted) = compact_device(&cfg, &me, &mine).await? {
+                mine = compacted;
+            }
+        }
+
+        manifest.upsert(mine);
+        // manifest 写失败必须回滚脏标记，否则分片成为孤儿、对端永远发现不了
+        if let Err(e) = push_manifest(&cfg, &manifest).await {
+            let _ = unmark_synced(&db, &pending);
+            return Err(e);
+        }
         write_setting(&db, "sync_last_pushed_ts", &now.to_string())?;
     }
 
@@ -610,19 +932,23 @@ fn now_unix() -> i64 {
         .unwrap_or(0)
 }
 
-/// 读取 `started_at > since` 的本地记录（增量上传用）。
-fn read_local_since(db: &DbState, since: i64) -> Result<Vec<SyncSession>, String> {
+/// 读取所有待推送的本地记录（`synced = 0`）。
+///
+/// 不能用 `started_at > last_pushed_ts`：番茄开始时插入并推送后，
+/// `last_pushed_ts` 就被推到当前时间，而结束时只更新 `completed`，
+/// `started_at` 不变，完成状态永远推不出去。
+fn read_pending_push(db: &DbState) -> Result<Vec<SyncSession>, String> {
     let conn = db.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn
         .prepare(
             "SELECT started_at, round_type, duration_secs, completed
                FROM sessions
-              WHERE started_at > ?1
+              WHERE synced = 0
               ORDER BY started_at",
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map([since], |r| {
+        .query_map([], |r| {
             Ok(SyncSession {
                 started_at: r.get(0)?,
                 round_type: r.get(1)?,
@@ -634,6 +960,34 @@ fn read_local_since(db: &DbState, since: i64) -> Result<Vec<SyncSession>, String
     Ok(rows.flatten().collect())
 }
 
+/// 推送成功后把对应记录标记为已同步。
+fn mark_synced(db: &DbState, sessions: &[SyncSession]) -> Result<(), String> {
+    set_synced(db, sessions, 1)
+}
+
+/// 回滚脏标记（manifest 写失败时用），让下次同步重试这批记录。
+fn unmark_synced(db: &DbState, sessions: &[SyncSession]) -> Result<(), String> {
+    set_synced(db, sessions, 0)
+}
+
+fn set_synced(db: &DbState, sessions: &[SyncSession], flag: i64) -> Result<(), String> {
+    if sessions.is_empty() {
+        return Ok(());
+    }
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare(
+            "UPDATE sessions SET synced = ?1
+              WHERE started_at = ?2 AND round_type = ?3",
+        )
+        .map_err(|e| e.to_string())?;
+    for s in sessions {
+        stmt.execute(params![flag, s.started_at, s.round_type])
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 fn count_local(db: &DbState) -> Result<usize, String> {
     let conn = db.lock().map_err(|e| e.to_string())?;
     let n: i64 = conn
@@ -642,17 +996,23 @@ fn count_local(db: &DbState) -> Result<usize, String> {
     Ok(n as usize)
 }
 
-/// 本地数据指纹：记录条数 + 最新 started_at。
+/// 本地数据指纹：记录条数 + 最新 started_at + 待同步条数。
+///
+/// 必须包含待同步条数：番茄完成时只更新 `completed`/`synced`，
+/// 条数与 `started_at` 都不变，否则「完成」这个变化检测不到，
+/// 轮询会误判为「本地无变化」而跳过同步。
 fn local_fingerprint(db: &DbState) -> Result<String, String> {
     let conn = db.lock().map_err(|e| e.to_string())?;
-    let (count, max_ts): (i64, i64) = conn
+    let (count, max_ts, pending): (i64, i64, i64) = conn
         .query_row(
-            "SELECT COUNT(*), COALESCE(MAX(started_at), 0) FROM sessions",
+            "SELECT COUNT(*), COALESCE(MAX(started_at), 0),
+                    COALESCE(SUM(CASE WHEN synced = 0 THEN 1 ELSE 0 END), 0)
+               FROM sessions",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .map_err(|e| e.to_string())?;
-    Ok(format!("{count}:{max_ts}"))
+    Ok(format!("{count}:{max_ts}:{pending}"))
 }
 
 fn read_setting(db: &DbState, key: &str) -> Result<String, String> {
@@ -682,21 +1042,26 @@ fn read_last_fingerprint(db: &DbState) -> Result<String, String> {
     read_setting(db, "sync_last_fingerprint")
 }
 
-fn read_last_pushed_ts(db: &DbState) -> Result<i64, String> {
-    Ok(read_setting(db, "sync_last_pushed_ts")?
-        .parse()
-        .unwrap_or(0))
-}
-
-/// 已同步过的设备版本：`id -> updated_at`，存成一行 JSON。
-fn read_seen_devices(db: &DbState) -> Result<std::collections::HashMap<String, i64>, String> {
+/// 已同步过的设备分片序号：`id -> 已见的最大 seq`，存成一行 JSON。
+///
+/// 旧版（阿里云 OSS 单文件覆盖）存的是 `id -> updated_at 时间戳`，
+/// 时间戳（如 1796007620）会被当成分片序号，导致 `seq > seen` 把所有分片
+/// 都过滤掉 —— 永远拉不到数据。分片序号是从 0 开始的小整数，因此把明显
+/// 超出合理范围的值视为旧格式并丢弃，让该设备重新全量拉取一次
+/// （合并按 `(started_at, round_type)` 去重，幂等，不会重复计数）。
+fn read_seen_devices(db: &DbState) -> Result<HashMap<String, u32>, String> {
     let raw = read_setting(db, "sync_seen_devices")?;
-    Ok(serde_json::from_str(&raw).unwrap_or_default())
+    let parsed: HashMap<String, u32> = serde_json::from_str(&raw).unwrap_or_default();
+    Ok(parsed
+        .into_iter()
+        .filter(|(_, seq)| *seq <= 10_000)
+        .collect())
 }
 
-fn remember_seen_device(db: &DbState, id: &str, updated_at: i64) -> Result<(), String> {
+fn remember_seen_device(db: &DbState, id: &str, seq: u32) -> Result<(), String> {
     let mut seen = read_seen_devices(db)?;
-    seen.insert(id.to_string(), updated_at);
+    let cur = seen.get(id).copied();
+    seen.insert(id.to_string(), cur.map_or(seq, |c| c.max(seq)));
     let raw = serde_json::to_string(&seen).map_err(|e| e.to_string())?;
     write_setting(db, "sync_seen_devices", &raw)
 }
@@ -735,71 +1100,142 @@ mod tests {
     #[test]
     fn endpoint_defaults_when_empty() {
         let c = SyncConfig {
-            bucket: "mybucket".into(),
+            bucket: "mybucket-1250000000".into(),
             endpoint: String::new(),
             ..Default::default()
         };
-        assert_eq!(c.host(), "oss-cn-hangzhou.aliyuncs.com");
+        assert_eq!(c.region(), "ap-guangzhou");
+        assert_eq!(c.host(), "mybucket-1250000000.cos.ap-guangzhou.myqcloud.com");
         assert_eq!(
-            c.object_url(),
-            "https://mybucket.oss-cn-hangzhou.aliyuncs.com/pomotroid/manifest.json"
+            c.url_for(MANIFEST_KEY),
+            "https://mybucket-1250000000.cos.ap-guangzhou.myqcloud.com/pomotroid/manifest.json"
         );
     }
 
     #[test]
-    fn endpoint_normalizes_scheme_and_slash() {
+    fn endpoint_accepts_region_or_full_host() {
+        // 直接填 region
         let c = SyncConfig {
-            bucket: "mybucket".into(),
-            endpoint: "https://oss-cn-hangzhou.aliyuncs.com/".into(),
+            bucket: "b-1250000000".into(),
+            endpoint: "ap-shanghai".into(),
             ..Default::default()
         };
-        assert_eq!(c.host(), "oss-cn-hangzhou.aliyuncs.com");
-        assert_eq!(
-            c.object_url(),
-            "https://mybucket.oss-cn-hangzhou.aliyuncs.com/pomotroid/manifest.json"
-        );
+        assert_eq!(c.region(), "ap-shanghai");
+        assert_eq!(c.host(), "b-1250000000.cos.ap-shanghai.myqcloud.com");
+
+        // 粘贴完整域名（带协议与尾斜杠）
+        let c = SyncConfig {
+            bucket: "b-1250000000".into(),
+            endpoint: "https://b-1250000000.cos.ap-beijing.myqcloud.com/".into(),
+            ..Default::default()
+        };
+        assert_eq!(c.region(), "ap-beijing");
+        assert_eq!(c.host(), "b-1250000000.cos.ap-beijing.myqcloud.com");
     }
 
     #[test]
-    fn rfc1123_matches_known_timestamp() {
-        // 2015-10-21T07:28:00Z 是 OSS 文档里的示例时间
-        assert_eq!(
-            format_rfc1123(1_445_412_480),
-            "Wed, 21 Oct 2015 07:28:00 GMT"
+    fn cos_authorization_has_required_fields() {
+        let auth = cos_authorization(
+            "AKIDEXAMPLE",
+            "SECRET",
+            "get",
+            "/pomotroid/manifest.json",
+            "",
+            &[("host", "bucket-1250000000.cos.ap-guangzhou.myqcloud.com")],
         );
+        assert!(auth.contains("q-sign-algorithm=sha1"));
+        assert!(auth.contains("q-ak=AKIDEXAMPLE"));
+        assert!(auth.contains("q-header-list=host"));
+        assert!(auth.contains("q-url-param-list="));
+        assert!(auth.contains("q-signature="));
+        // 签名必须是 40 位十六进制
+        let sig = auth.split("q-signature=").nth(1).unwrap();
+        assert_eq!(sig.len(), 40);
+        assert!(sig.chars().all(|c| c.is_ascii_hexdigit()));
     }
 
     #[test]
-    fn signature_is_stable() {
-        let s = sign(
-            "secret",
-            "GET",
-            "",
-            "",
-            "Wed, 21 Oct 2015 07:28:00 GMT",
-            "/bucket/object",
-        );
-        assert_eq!(
-            s,
-            sign(
-                "secret",
-                "GET",
-                "",
-                "",
-                "Wed, 21 Oct 2015 07:28:00 GMT",
-                "/bucket/object"
-            )
-        );
+    fn cos_authorization_changes_with_secret() {
+        let headers = [("host", "b-1250000000.cos.ap-guangzhou.myqcloud.com")];
+        let a = cos_authorization("AKID", "SECRET1", "get", "/k", "", &headers);
+        let b = cos_authorization("AKID", "SECRET2", "get", "/k", "", &headers);
         assert_ne!(
-            s,
-            sign(
-                "other",
-                "GET",
-                "",
-                "",
-                "Wed, 21 Oct 2015 07:28:00 GMT",
-                "/bucket/object"
-            )
+            a.split("q-signature=").nth(1),
+            b.split("q-signature=").nth(1)
+        );
+    }
+
+    #[test]
+    fn cos_headers_are_sorted_and_url_encoded() {
+        // 头名排序 + 头名小写 + `k=v&` 连接（不是 HTTP 的 `k: v` 形式）
+        let (http_headers, header_list) = cos_headers(&[
+            ("Host", "Bucket-1250000000.COS.ap-guangzhou.myqcloud.com"),
+            ("Content-Type", "application/json"),
+        ]);
+        assert_eq!(header_list, "content-type;host");
+        assert_eq!(
+            http_headers,
+            "content-type=application%2Fjson&host=Bucket-1250000000.COS.ap-guangzhou.myqcloud.com"
+        );
+    }
+
+    #[test]
+    fn uri_encode_keeps_unreserved_only() {
+        assert_eq!(uri_encode("aZ0-_.~"), "aZ0-_.~");
+        assert_eq!(uri_encode("a/b c"), "a%2Fb%20c");
+        assert_eq!(uri_encode("中"), "%E4%B8%AD");
+    }
+
+    #[test]
+    fn query_names_are_sorted() {
+        assert_eq!(query_names("b=2&a=1"), "a;b");
+        assert_eq!(query_names(""), "");
+    }
+
+    /// 固定向量：与腾讯云官方 Go SDK（`cos-go-sdk-v5/auth.go`）算法逐字节一致。
+    /// 期望值由独立实现（Node.js，镜像 Go SDK 的 `safeURLEncode`/`valuesSignMap`）算出。
+    #[test]
+    fn cos_signature_matches_reference_vector() {
+        let auth = cos_authorization_at(
+            "AKIDEXAMPLE",
+            "SECRET",
+            "put",
+            "/pomotroid/sessions.json",
+            "",
+            &[
+                ("content-type", "application/json"),
+                ("host", "pomotroid-1250000000.cos.ap-guangzhou.myqcloud.com"),
+            ],
+            "1700000000;1700003600",
+        );
+        assert_eq!(
+            auth,
+            "q-sign-algorithm=sha1&q-ak=AKIDEXAMPLE\
+             &q-sign-time=1700000000;1700003600&q-key-time=1700000000;1700003600\
+             &q-header-list=content-type;host&q-url-param-list=\
+             &q-signature=330a7afb38e40d3cbff819d2db8a6c49c2c7b2ce"
+        );
+    }
+
+    /// 官方文档示例：GET /testfile2.txt，仅 host 参与签名。
+    ///
+    /// 注意：SecretId/SecretKey 用合成值（不是文档里的真实示例密钥），
+    /// 否则会被 GitHub 密钥扫描判定为泄露并阻止推送。签名算法与文档一致，
+    /// 期望值由独立实现（镜像官方 Go SDK）算出。
+    #[test]
+    fn cos_signature_matches_official_doc_example() {
+        let auth = cos_authorization_at(
+            "AKIDDOCSAMPLE0000000000000000000000",
+            "DOCSAMPLEKEY0000000000000000000000",
+            "get",
+            "/testfile2.txt",
+            "",
+            &[("host", "examplebucket-1250000000.cos.ap-beijing.myqcloud.com")],
+            "1417773892;1417853898",
+        );
+        assert_eq!(
+            auth.split("q-signature=").nth(1).unwrap(),
+            "2ae5a7d609426fa68ab27c001f19c46c04226269"
         );
     }
 
@@ -830,20 +1266,63 @@ mod tests {
             id: "a".into(),
             updated_at: 1,
             count: 5,
+            shards: vec![0],
+            next_seq: 1,
         });
         m.upsert(DeviceEntry {
             id: "a".into(),
             updated_at: 2,
             count: 9,
+            shards: vec![0, 1],
+            next_seq: 2,
         });
         assert_eq!(m.devices.len(), 1);
         assert_eq!(m.find("a").unwrap().updated_at, 2);
         assert_eq!(m.find("a").unwrap().count, 9);
+        assert_eq!(m.find("a").unwrap().shards, vec![0, 1]);
     }
 
     #[test]
-    fn device_key_is_namespaced() {
-        assert_eq!(device_key("pc-abc"), "pomotroid/devices/pc-abc.json");
+    fn shard_key_is_namespaced() {
+        assert_eq!(shard_key("pc-abc", 3), "pomotroid/devices/pc-abc/3.json");
+    }
+
+    #[test]
+    fn shards_after_filters_seen() {
+        let e = DeviceEntry {
+            id: "a".into(),
+            updated_at: 0,
+            count: 0,
+            shards: vec![0, 1, 2, 5],
+            next_seq: 6,
+        };
+        assert_eq!(e.shards_after(None), vec![0, 1, 2, 5]);
+        assert_eq!(e.shards_after(Some(1)), vec![2, 5]);
+        assert_eq!(e.shards_after(Some(5)), Vec::<u32>::new());
+    }
+
+    /// 旧版 manifest（无 shards 字段）必须能反序列化，否则升级后读不到云端数据。
+    #[test]
+    fn manifest_deserializes_legacy_entries() {
+        let raw = r#"{"version":2,"devices":[{"id":"pc","updated_at":100,"count":7}]}"#;
+        let m: Manifest = serde_json::from_str(raw).unwrap();
+        let e = m.find("pc").unwrap();
+        assert_eq!(e.count, 7);
+        assert!(e.shards.is_empty());
+        assert_eq!(e.next_seq, 0);
+    }
+
+    /// 旧 `seen_devices` 存的是时间戳，必须被丢弃，否则 `seq > seen`
+    /// 会把所有分片过滤掉，永远拉不到数据。
+    #[test]
+    fn legacy_seen_timestamps_are_discarded() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::migrations::run(&conn).unwrap();
+        let db: DbState = std::sync::Arc::new(std::sync::Mutex::new(conn));
+        write_setting(&db, "sync_seen_devices", r#"{"phone":1796007620,"pc":3}"#).unwrap();
+        let seen = read_seen_devices(&db).unwrap();
+        assert!(!seen.contains_key("phone"), "时间戳必须被丢弃");
+        assert_eq!(seen.get("pc"), Some(&3));
     }
 
     #[test]

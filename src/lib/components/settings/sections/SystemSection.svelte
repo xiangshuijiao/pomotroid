@@ -103,8 +103,8 @@
     }
   }
 
-  // --- 阿里云 OSS 云同步 ---
-  // 最小化配置：只需 AccessKey ID / Secret + Bucket。
+  // --- 腾讯云 COS 云同步 ---
+  // 最小化配置：只需 SecretId / SecretKey + Bucket（地域自动推断）。
   // Endpoint 由 Bucket 自动推断，轮询间隔固定 10 分钟（内部常量）。
   let syncAccessKeyId = $state('');
   let syncAccessKeySecret = $state('');
@@ -387,21 +387,21 @@
     />
   {/if}
 
-  <div class="group-heading">阿里云 OSS 云同步</div>
+  <div class="group-heading">腾讯云 COS 云同步</div>
 
   <div class="sync-group">
     <div class="sync-row">
-      <span class="sync-label">AccessKey ID</span>
+      <span class="sync-label">SecretId</span>
       <input
         class="sync-input"
         type="text"
-        placeholder="LTAI..."
+        placeholder="AKID..."
         bind:value={syncAccessKeyId}
         onblur={saveSyncConfig}
       />
     </div>
     <div class="sync-row">
-      <span class="sync-label">AccessKey Secret</span>
+      <span class="sync-label">SecretKey</span>
       <input
         class="sync-input"
         type="password"
@@ -415,7 +415,7 @@
       <input
         class="sync-input"
         type="text"
-        placeholder="my-pomotroid"
+        placeholder="pomotroid-1250000000"
         bind:value={syncBucket}
         onblur={saveSyncConfig}
       />

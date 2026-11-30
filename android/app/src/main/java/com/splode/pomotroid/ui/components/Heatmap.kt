@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -114,24 +115,23 @@ fun Heatmap(
                     .weight(1f)
                     .horizontalScroll(scrollState),
             ) {
-                // 月份标签行：宽度按该月跨越的周数分配，与下面格子严格对齐
-                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                // 月份标签行：绝对定位，标签宽度不参与布局，
+                // 因此不会像固定宽度 Box 那样把列撑宽导致错位。
+                Box(
+                    modifier = Modifier
+                        .width(stride * weekCount - gap)
+                        .height(monthLabelHeight),
+                ) {
                     grid.monthSpans.forEach { span ->
-                        Box(
-                            modifier = Modifier
-                                .width(stride * span.weeks - gap)
-                                .height(monthLabelHeight),
-                            contentAlignment = Alignment.BottomStart,
-                        ) {
-                            Text(
-                                text = span.label,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = c.foreground.copy(alpha = 0.6f),
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
+                        Text(
+                            text = span.label,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = c.foreground.copy(alpha = 0.6f),
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.offset(x = stride * span.startWeek),
+                        )
                     }
                 }
 
@@ -191,21 +191,21 @@ private fun levelColor(level: Int, h0: Color, h1: Color, h2: Color, h3: Color): 
     else -> h0
 }
 
-/** 行号 0=周日 … 6=周六（与 Calendar.DAY_OF_WEEK - 1 一致）。 */
+/** 行号 0=周一 … 6=周日（周一为一周起点）。 */
 private fun dowLabel(row: Int): String = when (row) {
-    1 -> "一"
-    3 -> "三"
-    5 -> "五"
+    0 -> "一"
+    2 -> "三"
+    4 -> "五"
     else -> ""
 }
 
 data class HeatCell(val date: String, val count: Int, val level: Int, val dimmed: Boolean)
 
-/** 月份标签：从第 startWeek 周开始，连续跨越 weeks 周。 */
-data class MonthSpan(val startWeek: Int, val weeks: Int, val label: String)
+/** 月份标签：定位在第 startWeek 周那一列。 */
+data class MonthSpan(val startWeek: Int, val label: String)
 
 data class HeatGrid(
-    /** columns[week][dayOfWeek]，dayOfWeek 0=周日 */
+    /** columns[week][dayOfWeek]，dayOfWeek 0=周一 … 6=周日 */
     val columns: List<List<HeatCell>>,
     val monthSpans: List<MonthSpan>,
     val weekCount: Int,
@@ -216,13 +216,13 @@ private val MONTH_NAMES = listOf(
     "7月", "8月", "9月", "10月", "11月", "12月"
 )
 
-/** 与桌面版 `buildGridForYear` 相同的网格构建逻辑。 */
+/** 与桌面版 `buildGridForYear` 相同的网格构建逻辑（周一为一周起点）。 */
 fun buildGrid(year: Int, byDate: Map<String, Int>): HeatGrid {
     val cal = Calendar.getInstance()
     cal.clear()
     cal.set(year, Calendar.JANUARY, 1)
-    // 回退到当周的周日
-    while (cal.get(Calendar.DAY_OF_WEEK) != Calendar.SUNDAY) {
+    // 回退到当周的周一
+    while (cal.get(Calendar.DAY_OF_WEEK) != Calendar.MONDAY) {
         cal.add(Calendar.DAY_OF_MONTH, -1)
     }
     val gridStart = cal.timeInMillis
@@ -230,7 +230,7 @@ fun buildGrid(year: Int, byDate: Map<String, Int>): HeatGrid {
     val endCal = Calendar.getInstance()
     endCal.clear()
     endCal.set(year, Calendar.DECEMBER, 31)
-    while (endCal.get(Calendar.DAY_OF_WEEK) != Calendar.SATURDAY) {
+    while (endCal.get(Calendar.DAY_OF_WEEK) != Calendar.SUNDAY) {
         endCal.add(Calendar.DAY_OF_MONTH, 1)
     }
     val gridEnd = endCal.timeInMillis
@@ -262,24 +262,23 @@ fun buildGrid(year: Int, byDate: Map<String, Int>): HeatGrid {
         columns.add(col)
     }
 
-    // 月份跨度：从该月 1 号所在那一周开始，到下一个 1 号之前那一周结束
-    val monthSpans = ArrayList<MonthSpan>()
-    var spanStart = -1
-    var spanMonth = -1
-    for (w in 0 until weekCount) {
-        val firstOfWeek = Calendar.getInstance().apply { timeInMillis = gridStart + w * msPerWeek }
-        val inYear = firstOfWeek.get(Calendar.YEAR) == year
-        val month = firstOfWeek.get(Calendar.MONTH)
-        if (inYear && month != spanMonth) {
-            if (spanMonth >= 0 && spanStart >= 0) {
-                monthSpans.add(MonthSpan(spanStart, w - spanStart, MONTH_NAMES[spanMonth]))
-            }
-            spanMonth = month
-            spanStart = w
+    // 月份标签：按「该月 1 号所在的那一列」定位。
+    //
+    // 旧实现用「该周周一所属月份」判断，周一落在上月时整月标签会右移一整列，
+    // 1 号是周日时更会错位一周 —— 这就是「横坐标月份对不上图」的根因。
+    //
+    // 列号必须用整除（floor）而不是四舍五入：1 号通常落在某周的中间，
+    // 四舍五入会把它推到下一列（如 2024-03-01 属于第 8 列，round 却给 9）。
+    val monthSpans = ArrayList<MonthSpan>(12)
+    for (mo in 0 until 12) {
+        val first = Calendar.getInstance().apply {
+            clear()
+            set(year, mo, 1)
         }
-    }
-    if (spanMonth >= 0 && spanStart >= 0 && spanStart < weekCount) {
-        monthSpans.add(MonthSpan(spanStart, weekCount - spanStart, MONTH_NAMES[spanMonth]))
+        val days = ((first.timeInMillis - gridStart) / (24L * 60 * 60 * 1000)).toInt()
+        val weekIdx = days / 7
+        if (weekIdx < 0 || weekIdx >= weekCount) continue
+        monthSpans.add(MonthSpan(weekIdx, MONTH_NAMES[mo]))
     }
 
     return HeatGrid(columns, monthSpans, weekCount)

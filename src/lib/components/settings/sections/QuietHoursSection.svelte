@@ -122,6 +122,7 @@
       <input
         class="time"
         type="time"
+        lang="en-GB"
         value={fmt(w.start_min)}
         onchange={(e) => updateWindow(i, { start_min: parse(e.currentTarget.value) })}
       />
@@ -129,6 +130,7 @@
       <input
         class="time"
         type="time"
+        lang="en-GB"
         value={fmt(w.end_min)}
         onchange={(e) => updateWindow(i, { end_min: parse(e.currentTarget.value) })}
       />

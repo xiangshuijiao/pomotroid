@@ -22,11 +22,11 @@
   const MONTH_NAMES: string[] = $derived(
     Array.from({ length: 12 }, (_, i) => monthFmt.format(new Date(2000, i, 1)))
   );
-  // Row labels: Mon (row 1), Wed (row 3), Fri (row 5) — reference dates that land on those days
+  // Row labels: Mon (row 0), Wed (row 2), Fri (row 4) — 周一为第一行
   const ROW_LABELS: Record<number, string> = $derived({
-    1: dowFmt.format(new Date(2000, 0, 3)), // Monday
-    3: dowFmt.format(new Date(2000, 0, 5)), // Wednesday
-    5: dowFmt.format(new Date(2000, 0, 7)), // Friday
+    0: dowFmt.format(new Date(2000, 0, 3)), // Monday
+    2: dowFmt.format(new Date(2000, 0, 5)), // Wednesday
+    4: dowFmt.format(new Date(2000, 0, 7)), // Friday
   });
 
   // Year navigation state
@@ -70,22 +70,24 @@
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
-    // Grid start: Sunday on or before Jan 1 of the selected year
+    // Grid start: Monday on or before Jan 1 of the selected year
     const jan1 = new Date(year, 0, 1);
     const gridStart = new Date(jan1);
-    gridStart.setDate(jan1.getDate() - jan1.getDay());
+    // getDay(): 0=Sun … 6=Sat. 转成「周一为 0」的偏移量。
+    const jan1Offset = (jan1.getDay() + 6) % 7;
+    gridStart.setDate(jan1.getDate() - jan1Offset);
 
-    // Grid end: Saturday on or after Dec 31 of the selected year
+    // Grid end: Sunday on or after Dec 31 of the selected year
     const dec31 = new Date(year, 11, 31);
     const gridEnd = new Date(dec31);
-    gridEnd.setDate(dec31.getDate() + (6 - dec31.getDay()));
+    const dec31Offset = (dec31.getDay() + 6) % 7;
+    gridEnd.setDate(dec31.getDate() + (6 - dec31Offset));
 
     const msPerWeek = 7 * 24 * 60 * 60 * 1000;
     const weekCount = Math.round((gridEnd.getTime() - gridStart.getTime()) / msPerWeek) + 1;
 
     const grid: GridCell[][] = [];
     const months: MonthLabel[] = [];
-    let lastMonth = -1;
 
     for (let w = 0; w < weekCount; w++) {
       const col: GridCell[] = [];
@@ -98,16 +100,27 @@
         const level = dimmed || count === 0 ? 0 : count <= 3 ? 1 : count <= 7 ? 2 : 3;
         col.push({ date: dateStr, count, level: level as 0 | 1 | 2 | 3, dimmed });
       }
-
-      // Month label when the first cell of the week belongs to the selected year and starts a new month
-      const firstDate = new Date(col[0].date + 'T00:00:00');
-      const month = firstDate.getMonth();
-      if (firstDate.getFullYear() === year && month !== lastMonth) {
-        months.push({ x: w * STRIDE, label: MONTH_NAMES[month] });
-        lastMonth = month;
-      }
-
       grid.push(col);
+    }
+
+    // 月份标签：按「该月 1 号所在的那一列」定位。
+    //
+    // 旧实现用「该周周一所属月份」判断，周一落在上月时整月标签会右移一整列，
+    // 1 号是周日时更会错位一周 —— 这就是「横坐标月份对不上图」的根因。
+    //
+    // 列号必须用 floor 而不是 round：1 号通常落在某周的中间，
+    // round 会把它推到下一列（如 2024-03-01 属于第 8 列，round 却给 9）。
+    // 天数差用 UTC 归一化，避免夏令时让毫秒差不是整天的倍数。
+    for (let mo = 0; mo < 12; mo++) {
+      const first = new Date(year, mo, 1);
+      const days = Math.round(
+        (Date.UTC(first.getFullYear(), first.getMonth(), first.getDate()) -
+          Date.UTC(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate())) /
+          86_400_000
+      );
+      const weekIdx = Math.floor(days / DAYS);
+      if (weekIdx < 0 || weekIdx >= weekCount) continue;
+      months.push({ x: weekIdx * STRIDE, label: MONTH_NAMES[mo] });
     }
 
     return { grid, months, weekCount };

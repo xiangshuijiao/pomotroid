@@ -93,12 +93,6 @@ data class Settings(
     val quietWindows: List<QuietWindow> = emptyList(),
     /** 临时跳过提醒的截止时间（Unix 秒）。0 表示未启用。 */
     val quietSnoozeUntil: Long = 0,
-    /** 静默时段：该时间段内不弹强提醒（避免睡觉时被打扰）。 */
-    val quietHoursEnabled: Boolean = false,
-    /** 静默开始小时（0-23）。 */
-    val quietStartHour: Int = 23,
-    /** 静默结束小时（0-23）。 */
-    val quietEndHour: Int = 7,
     // 悬浮球
     val floatingBallEnabled: Boolean = false,
     val floatingBallOpacity: Int = 90,
@@ -112,7 +106,7 @@ data class Settings(
     val notifications: Boolean = true,
     val tickSounds: Boolean = false,
     val language: String = "auto",
-    // 阿里云 OSS 云同步（最小化配置：只需 AccessKey 与 Bucket）
+    // 腾讯云 COS 云同步（最小化配置：只需 SecretId / SecretKey 与 Bucket）
     val syncAccessKeyId: String = "",
     val syncAccessKeySecret: String = "",
     val syncBucket: String = "",
@@ -120,20 +114,6 @@ data class Settings(
     val syncEnabled: Boolean = false,
     val syncIntervalMins: Int = 10,
 ) {
-    /**
-     * 当前是否处于静默时段。
-     *
-     * 支持跨午夜区间（如 23 → 7）。
-     */
-    fun isInQuietHours(nowHour: Int = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)): Boolean {
-        if (!quietHoursEnabled) return false
-        val s = quietStartHour.coerceIn(0, 23)
-        val e = quietEndHour.coerceIn(0, 23)
-        return if (s == e) false
-        else if (s < e) nowHour in s until e
-        else nowHour >= s || nowHour < e
-    }
-
     /** 多段静默时段判定（含法定工作日区分）。 */
     fun isQuietNow(minuteOfDay: Int, isWorkday: Boolean): Boolean =
         quietWindows.any { it.contains(minuteOfDay, isWorkday) }
@@ -164,9 +144,6 @@ class SettingsStore(private val context: Context) {
             reminderVibrate = p[K.reminderVibrate] ?: true,
             quietWindows = parseQuietWindows(p[K.quietWindows]),
             quietSnoozeUntil = (p[K.quietSnoozeUntil] ?: 0L),
-            quietHoursEnabled = p[K.quietHoursEnabled] ?: false,
-            quietStartHour = p[K.quietStartHour] ?: 23,
-            quietEndHour = p[K.quietEndHour] ?: 7,
             floatingBallEnabled = p[K.floatingBallEnabled] ?: false,
             floatingBallOpacity = p[K.floatingBallOpacity] ?: 90,
             floatingBallSize = p[K.floatingBallSize] ?: 120,
@@ -221,9 +198,6 @@ class SettingsStore(private val context: Context) {
         val reminderVibrate = booleanPreferencesKey("reminder_vibrate")
         val quietWindows = stringPreferencesKey("quiet_windows")
         val quietSnoozeUntil = longPreferencesKey("quiet_snooze_until")
-        val quietHoursEnabled = booleanPreferencesKey("quiet_hours_enabled")
-        val quietStartHour = intPreferencesKey("quiet_start_hour")
-        val quietEndHour = intPreferencesKey("quiet_end_hour")
         val floatingBallEnabled = booleanPreferencesKey("floating_ball_enabled")
         val floatingBallOpacity = intPreferencesKey("floating_ball_opacity")
         val floatingBallSize = intPreferencesKey("floating_ball_size")

@@ -170,28 +170,6 @@ fun SettingsScreen(
                         onChange = { onInt("reminder_auto_dismiss_secs", it) },
                     )
                 }
-                ToggleRow(
-                    label = "静默时段",
-                    description = "该时间段内不弹强提醒，避免睡觉时被打扰",
-                    checked = settings.quietHoursEnabled,
-                    onChange = { onBool("quiet_hours_enabled", it) },
-                )
-                if (settings.quietHoursEnabled) {
-                    SliderRow(
-                        label = "静默开始",
-                        value = settings.quietStartHour,
-                        range = 0f..23f,
-                        unit = "点",
-                        onChange = { onInt("quiet_start_hour", it) },
-                    )
-                    SliderRow(
-                        label = "静默结束",
-                        value = settings.quietEndHour,
-                        range = 0f..23f,
-                        unit = "点",
-                        onChange = { onInt("quiet_end_hour", it) },
-                    )
-                }
             }
         }
 
@@ -232,32 +210,32 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(20.dp))
 
-        // ---------------- 阿里云 OSS 云同步 ----------------
-        SectionTitle("阿里云 OSS 云同步")
+        // ---------------- 腾讯云 COS 云同步 ----------------
+        SectionTitle("腾讯云 COS 云同步")
         Group {
             ToggleRow(
                 label = "启用云同步",
-                description = "把番茄记录同步到自己的阿里云 OSS，多设备自动合并",
+                description = "把番茄记录同步到自己的腾讯云 COS，多设备自动合并",
                 checked = settings.syncEnabled,
                 onChange = { onBool("sync_enabled", it) },
             )
             if (settings.syncEnabled) {
                 TextFieldRow(
-                    label = "AccessKey ID",
+                    label = "SecretId",
                     value = settings.syncAccessKeyId,
-                    placeholder = "LTAI...",
+                    placeholder = "AKID...",
                     onChange = { onString("sync_access_key_id", it) },
                 )
                 TextFieldRow(
-                    label = "AccessKey Secret",
+                    label = "SecretKey",
                     value = settings.syncAccessKeySecret,
-                    placeholder = "请输入 Secret",
+                    placeholder = "请输入 SecretKey",
                     onChange = { onString("sync_access_key_secret", it) },
                 )
                 TextFieldRow(
                     label = "Bucket",
                     value = settings.syncBucket,
-                    placeholder = "my-pomotroid",
+                    placeholder = "pomotroid-1250000000",
                     onChange = { onString("sync_bucket", it) },
                 )
                 SliderRow(
@@ -602,6 +580,7 @@ private fun QuietWindowRow(
     val context = LocalContext.current
 
     fun pick(currentMin: Int, onPick: (Int) -> Unit) {
+        // 强制 24 小时制：is24HourView = true，不跟随系统区域设置
         android.app.TimePickerDialog(
             context,
             { _, h, m -> onPick(h * 60 + m) },

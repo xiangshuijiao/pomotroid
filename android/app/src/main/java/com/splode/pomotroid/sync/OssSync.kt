@@ -12,19 +12,15 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import java.util.TimeZone
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import android.util.Base64
 
 /**
- * 阿里云 OSS 云同步（增量）。
+ * 腾讯云 COS 云同步（增量）。
  *
- * 与桌面版 `src-tauri/src/sync/mod.rs` 使用完全相同的云端布局，因此手机与电脑
- * 可以共用同一个 Bucket：
+ * 与桌面版 `src-tauri/src/sync/mod.rs` 使用完全相同的云端布局与签名算法，
+ * 因此手机与电脑可以共用同一个 Bucket：
  *
  * ```text
  * pomotroid/
@@ -32,15 +28,18 @@ import android.util.Base64
  *   manifest.json              ← 设备清单（含各设备最后写入时间）
  * ```
  *
- * 上传只写自己那个文件且只含**上次同步之后新增**的记录；拉取先读 manifest
+ * 上传只写自己那个文件且只含**待同步**（synced = 0）的记录；拉取先读 manifest
  * （几百字节），只有某设备的 `updated_at` 变了才去拉它的文件。这样单次同步
- * 流量与「新增记录数」成正比，而不是与「历史总量」成正比。
+ * 流量与「待同步记录数」成正比，而不是与「历史总量」成正比。
  */
 object OssSync {
 
     private const val MANIFEST_KEY = "pomotroid/manifest.json"
     private const val DEVICE_PREFIX = "pomotroid/devices/"
-    private const val DEFAULT_ENDPOINT = "oss-cn-hangzhou.aliyuncs.com"
+    private const val DEFAULT_REGION = "ap-guangzhou"
+
+    /** 单设备分片数上限，超过则压缩成一个分片。 */
+    private const val MAX_SHARDS = 50
 
     private const val PREFS = "oss_sync_state"
     private const val K_LAST_PUSHED = "last_pushed_ts"
@@ -70,7 +69,15 @@ object OssSync {
         val id: String,
         @SerialName("updated_at") val updatedAt: Long,
         val count: Int = 0,
-    )
+        /** 已写入的分片序号（升序）。对端只需下载 `seq > 自己已见的最大 seq`。 */
+        val shards: List<Int> = emptyList(),
+        /** 下一个可用分片序号 */
+        @SerialName("next_seq") val nextSeq: Int = 0,
+    ) {
+        /** 对端已见 [seenSeq] 时，还需要下载哪些分片。 */
+        fun shardsAfter(seenSeq: Int?): List<Int> =
+            if (seenSeq == null) shards else shards.filter { it > seenSeq }
+    }
 
     @Serializable
     data class Manifest(
@@ -99,7 +106,7 @@ object OssSync {
         val enabled: Boolean = false,
         val intervalMins: Int = 10,
     ) {
-        // 用户常从网页/文档复制 AccessKey，容易带上换行或首尾空格。
+        // 用户常从网页/文档复制密钥，容易带上换行或首尾空格。
         // 换行混进 Authorization 头会直接导致 "Unexpected char 0x0a in header value"。
         val keyId: String get() = accessKeyId.sanitize()
         val keySecret: String get() = accessKeySecret.sanitize()
@@ -108,17 +115,33 @@ object OssSync {
         val isConfigured: Boolean
             get() = keyId.isNotEmpty() && keySecret.isNotEmpty() && bucketName.isNotEmpty()
 
-        val host: String
-            get() = endpoint.sanitize()
-                .removePrefix("https://")
-                .removePrefix("http://")
-                .trimEnd('/')
-                .ifEmpty { DEFAULT_ENDPOINT }
+        /**
+         * 地域（region），如 `ap-guangzhou`。
+         *
+         * 兼容用户直接粘贴完整域名（`bucket-1250000000.cos.ap-guangzhou.myqcloud.com`）
+         * 或带协议前缀的写法，统一抽出 region 段。
+         */
+        val region: String
+            get() {
+                val raw = endpoint.sanitize()
+                if (raw.isEmpty()) return DEFAULT_REGION
+                val host = raw
+                    .removePrefix("https://")
+                    .removePrefix("http://")
+                    .trimEnd('/')
+                val idx = host.indexOf(".cos.")
+                if (idx >= 0) {
+                    val rest = host.substring(idx + 5)
+                    val end = rest.indexOf(".myqcloud.com")
+                    if (end > 0) return rest.substring(0, end)
+                }
+                return host
+            }
 
-        fun urlFor(key: String) = "https://${bucketName}.$host/$key"
+        /** COS 访问域名：`<bucket>.cos.<region>.myqcloud.com`。 */
+        val host: String get() = "$bucketName.cos.$region.myqcloud.com"
 
-        /** 供签名与请求头使用：已去除所有空白与控制字符。 */
-        fun authHeader(auth: String) = "OSS $keyId:$auth"
+        fun urlFor(key: String) = "https://$host/$key"
     }
 
     /** 去掉所有空白字符（含首尾空格、\r、\n、制表符）与不可见控制字符。 */
@@ -136,7 +159,47 @@ object OssSync {
     // 对外入口
     // -----------------------------------------------------------------------
 
-    /** 双向增量同步。 */
+    /**
+     * 拉取某设备自 [seenSeq] 之后的所有分片并合并。
+     *
+     * 返回 (下载条数, 本地新增条数, 已见到的最大分片序号)。
+     */
+    private fun pullDevice(
+        db: Db,
+        cfg: Config,
+        entry: DeviceEntry,
+        seenSeq: Int?,
+    ): Triple<Int, Int, Int?> {
+        var pulled = 0
+        var merged = 0
+        var maxSeq = seenSeq
+
+        // 旧版单文件：manifest 里没有 shards 时回退读一次，保证升级后不丢历史数据
+        if (entry.shards.isEmpty()) {
+            fetchLegacyDevice(cfg, entry.id)?.let {
+                pulled += it.sessions.size
+                merged += mergeIntoLocal(db, it.sessions)
+            }
+            return Triple(pulled, merged, maxSeq)
+        }
+
+        for (seq in entry.shardsAfter(seenSeq)) {
+            // 分片被压缩清理掉了就跳过；压缩后的新分片序号更大，会被后续拉到
+            val payload = fetchShard(cfg, entry.id, seq) ?: continue
+            pulled += payload.sessions.size
+            merged += mergeIntoLocal(db, payload.sessions)
+            maxSeq = maxOf(maxSeq ?: seq, seq)
+        }
+        return Triple(pulled, merged, maxSeq)
+    }
+
+    /**
+     * 双向增量同步。
+     *
+     * 1. 读 manifest（几百字节），找出各设备还有哪些分片没拉过；
+     * 2. 只下载这些分片并合并；
+     * 3. 把本地待同步记录写成**新分片**（绝不覆盖旧分片）。
+     */
     suspend fun syncNow(context: Context, cfg: Config): Result = withContext(Dispatchers.IO) {
         requireConfigured(cfg)
         val db = Db(context)
@@ -150,25 +213,44 @@ object OssSync {
         var merged = 0
         for (entry in manifest.devices) {
             if (entry.id == me) continue
-            if (seen[entry.id] == entry.updatedAt) continue
-            val payload = fetchDevice(cfg, entry.id) ?: continue
-            pulled += payload.sessions.size
-            merged += mergeIntoLocal(db, payload.sessions)
-            rememberSeen(prefs, entry.id, entry.updatedAt)
+            val (p, m, maxSeq) = pullDevice(db, cfg, entry, seen[entry.id])
+            pulled += p
+            merged += m
+            if (maxSeq != null) rememberSeen(prefs, entry.id, maxSeq)
         }
 
-        val lastPushed = prefs.getLong(K_LAST_PUSHED, 0L)
-        val newSessions = readLocalSince(db, lastPushed)
-        val pushed = newSessions.size
+        val pending = readPendingPush(db)
+        val pushed = pending.size
+        var mine = manifest.find(me) ?: DeviceEntry(me, 0)
 
-        if (pushed > 0 || manifest.find(me) == null) {
+        if (pushed > 0 || mine.shards.isEmpty()) {
             val now = nowUnix()
-            pushDevice(
-                cfg,
-                DevicePayload(device = me, updatedAt = now, sessions = newSessions),
+            val seq = mine.nextSeq
+            pushShard(cfg, me, seq, DevicePayload(device = me, updatedAt = now, sessions = pending))
+            // 推送成功后才置脏标记，失败则下次重试
+            markSynced(db, pending)
+
+            mine = mine.copy(
+                updatedAt = now,
+                count = countLocal(db),
+                shards = mine.shards + seq,
+                nextSeq = seq + 1,
             )
-            manifest = manifest.upsert(DeviceEntry(me, now, countLocal(db)))
-            pushManifest(cfg, manifest)
+            // 分片过多时压缩：把所有分片并成一个新分片，旧分片成为孤儿对象
+            if (mine.shards.size > MAX_SHARDS) {
+                mine = compactDevice(cfg, me, mine) ?: mine
+            }
+
+            manifest = manifest.upsert(mine)
+            // manifest 写失败必须回滚脏标记：否则分片已上传但清单没登记，
+            // 对端永远发现不了这批数据（孤儿分片），等于静默丢数据。
+            // 回滚后下次重试会再写一个新分片，对端按 (startedAt, roundType) 去重。
+            try {
+                pushManifest(cfg, manifest)
+            } catch (e: Exception) {
+                runCatching { setSynced(db, pending, 0) }
+                throw e
+            }
             prefs.edit().putLong(K_LAST_PUSHED, now).apply()
         }
 
@@ -177,8 +259,36 @@ object OssSync {
             pushed = pushed,
             pulled = pulled,
             merged = merged,
-            message = "已同步：上传 $pushed 条新增，拉取 $pulled 条，本地新增 $merged 条",
+            message = "已同步：上传 $pushed 条，拉取 $pulled 条，本地新增 $merged 条",
         )
+    }
+
+    /**
+     * 把某设备的所有分片合并成一个新分片，返回更新后的清单条目。
+     *
+     * 新分片序号取 `nextSeq`（仍是最大值），对端按 `seq > seen` 规则会下载它。
+     * 旧分片不删除（COS 删除要额外请求，且孤儿对象只占存储不产生流量）。
+     */
+    private fun compactDevice(cfg: Config, me: String, entry: DeviceEntry): DeviceEntry? {
+        val all = ArrayList<SyncSession>()
+        for (seq in entry.shards) {
+            fetchShard(cfg, me, seq)?.let { all.addAll(it.sessions) }
+        }
+        if (all.isEmpty()) return null
+
+        // 按 (startedAt, roundType) 去重，保留 completed = true 的版本
+        val dedup = LinkedHashMap<Pair<Long, String>, SyncSession>()
+        for (s in all) {
+            val key = s.startedAt to s.roundType
+            val prev = dedup[key]
+            if (prev == null || (!prev.completed && s.completed)) dedup[key] = s
+        }
+        val sessions = dedup.values.sortedBy { it.startedAt }
+
+        val seq = entry.nextSeq
+        val now = nowUnix()
+        pushShard(cfg, me, seq, DevicePayload(device = me, updatedAt = now, sessions = sessions))
+        return entry.copy(updatedAt = now, shards = listOf(seq), nextSeq = seq + 1)
     }
 
     /** 只拉取。 */
@@ -193,11 +303,11 @@ object OssSync {
         var pulled = 0
         var merged = 0
         for (entry in manifest.devices) {
-            if (entry.id == me || seen[entry.id] == entry.updatedAt) continue
-            val payload = fetchDevice(cfg, entry.id) ?: continue
-            pulled += payload.sessions.size
-            merged += mergeIntoLocal(db, payload.sessions)
-            rememberSeen(prefs, entry.id, entry.updatedAt)
+            if (entry.id == me) continue
+            val (p, m, maxSeq) = pullDevice(db, cfg, entry, seen[entry.id])
+            pulled += p
+            merged += m
+            if (maxSeq != null) rememberSeen(prefs, entry.id, maxSeq)
         }
         saveState(context, cfg, db)
         Result(0, pulled, merged, "已拉取：$pulled 条，本地新增 $merged 条")
@@ -211,19 +321,38 @@ object OssSync {
         val me = deviceId()
         var manifest = fetchManifest(cfg)
 
-        val lastPushed = prefs.getLong(K_LAST_PUSHED, 0L)
-        val newSessions = readLocalSince(db, lastPushed)
-        val pushed = newSessions.size
+        val pending = readPendingPush(db)
+        val pushed = pending.size
+        var mine = manifest.find(me) ?: DeviceEntry(me, 0)
 
-        if (pushed > 0 || manifest.find(me) == null) {
+        if (pushed > 0 || mine.shards.isEmpty()) {
             val now = nowUnix()
-            pushDevice(cfg, DevicePayload(device = me, updatedAt = now, sessions = newSessions))
-            manifest = manifest.upsert(DeviceEntry(me, now, countLocal(db)))
-            pushManifest(cfg, manifest)
+            val seq = mine.nextSeq
+            pushShard(cfg, me, seq, DevicePayload(device = me, updatedAt = now, sessions = pending))
+            markSynced(db, pending)
+
+            mine = mine.copy(
+                updatedAt = now,
+                count = countLocal(db),
+                shards = mine.shards + seq,
+                nextSeq = seq + 1,
+            )
+            if (mine.shards.size > MAX_SHARDS) {
+                mine = compactDevice(cfg, me, mine) ?: mine
+            }
+
+            manifest = manifest.upsert(mine)
+            // manifest 写失败必须回滚脏标记，否则分片成为孤儿、对端永远发现不了
+            try {
+                pushManifest(cfg, manifest)
+            } catch (e: Exception) {
+                runCatching { setSynced(db, pending, 0) }
+                throw e
+            }
             prefs.edit().putLong(K_LAST_PUSHED, now).apply()
         }
         saveState(context, cfg, db)
-        Result(pushed, 0, 0, "已推送 $pushed 条新增")
+        Result(pushed, 0, 0, "已推送 $pushed 条")
     }
 
     /**
@@ -250,12 +379,17 @@ object OssSync {
     // 本地读写
     // -----------------------------------------------------------------------
 
-    private fun readLocalSince(db: Db, since: Long): List<SyncSession> {
+    /// 读取所有待推送的本地记录（`synced = 0`）。
+    ///
+    /// 不能用 `started_at > last_pushed_ts`：番茄开始时插入并推送后，
+    /// `last_pushed_ts` 就被推到当前时间，而结束时只更新 `completed`，
+    /// `started_at` 不变，完成状态永远推不出去。
+    private fun readPendingPush(db: Db): List<SyncSession> {
         val out = ArrayList<SyncSession>()
         db.readableDatabase.rawQuery(
             "SELECT started_at, round_type, duration_secs, completed FROM sessions " +
-                "WHERE started_at > ? ORDER BY started_at",
-            arrayOf(since.toString()),
+                "WHERE synced = 0 ORDER BY started_at",
+            null,
         ).use { c ->
             while (c.moveToNext()) {
                 out.add(
@@ -271,22 +405,64 @@ object OssSync {
         return out
     }
 
+    /** 推送成功后把对应记录标记为已同步。 */
+    private fun markSynced(db: Db, sessions: List<SyncSession>) = setSynced(db, sessions, 1)
+
+    /** 回滚脏标记（manifest 写失败时用），让下次同步重试这批记录。 */
+    private fun setSynced(db: Db, sessions: List<SyncSession>, flag: Int) {
+        if (sessions.isEmpty()) return
+        db.writableDatabase.beginTransaction()
+        try {
+            for (s in sessions) {
+                db.writableDatabase.execSQL(
+                    "UPDATE sessions SET synced = ? WHERE started_at = ? AND round_type = ?",
+                    arrayOf(flag, s.startedAt, s.roundType),
+                )
+            }
+            db.writableDatabase.setTransactionSuccessful()
+        } finally {
+            db.writableDatabase.endTransaction()
+        }
+    }
+
     private fun countLocal(db: Db): Int =
         db.readableDatabase.rawQuery("SELECT COUNT(*) FROM sessions", null).use {
             if (it.moveToFirst()) it.getInt(0) else 0
         }
 
+    /**
+     * 本地数据指纹：记录条数 + 最新 started_at + 待同步条数。
+     *
+     * 必须包含待同步条数：番茄完成时只更新 `completed`/`synced`，
+     * 条数与 `started_at` 都不变，否则「完成」这个变化检测不到，
+     * 轮询会误判为「本地无变化」而跳过同步。
+     */
     private fun localFingerprint(db: Db): String =
         db.readableDatabase.rawQuery(
-            "SELECT COUNT(*), COALESCE(MAX(started_at), 0) FROM sessions",
+            "SELECT COUNT(*), COALESCE(MAX(started_at), 0), " +
+                "COALESCE(SUM(CASE WHEN synced = 0 THEN 1 ELSE 0 END), 0) FROM sessions",
             null,
-        ).use { if (it.moveToFirst()) "${it.getLong(0)}:${it.getLong(1)}" else "0:0" }
+        ).use {
+            if (it.moveToFirst()) "${it.getLong(0)}:${it.getLong(1)}:${it.getLong(2)}"
+            else "0:0:0"
+        }
 
-    /** 把远端记录并入本地，返回新增条数。 */
+    /**
+     * 把远端记录并入本地，返回新增条数。
+     *
+     * 去重键是 `(started_at, round_type)`，但**不能**只跳过已存在的键：
+     * 番茄开始时先插入 `completed = 0` 并推送，结束时只把本地改成 `completed = 1`。
+     * 若对端只收到过 `completed = 0` 的版本，它本地已有该键，简单跳过就会让
+     * 「完成」永远同步不过去，两端统计各算各的。因此已存在时要按需升级状态。
+     */
     private fun mergeIntoLocal(db: Db, remote: List<SyncSession>): Int {
-        val existing = HashSet<Pair<Long, String>>()
-        db.readableDatabase.rawQuery("SELECT started_at, round_type FROM sessions", null).use { c ->
-            while (c.moveToNext()) existing.add(c.getLong(0) to c.getString(1))
+        val existing = HashMap<Pair<Long, String>, Boolean>()
+        db.readableDatabase.rawQuery(
+            "SELECT started_at, round_type, completed FROM sessions", null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                existing[c.getLong(0) to c.getString(1)] = c.getInt(2) == 1
+            }
         }
 
         var added = 0
@@ -294,10 +470,22 @@ object OssSync {
         try {
             for (s in remote) {
                 val key = s.startedAt to s.roundType
-                if (existing.contains(key)) continue
+                val localCompleted = existing[key]
+                if (localCompleted != null) {
+                    // 本地是未完成、远端已完成 → 升级为已完成（不重复计数）
+                    if (s.completed && !localCompleted) {
+                        db.writableDatabase.execSQL(
+                            "UPDATE sessions SET completed = 1, ended_at = ?, synced = 1 " +
+                                "WHERE started_at = ? AND round_type = ?",
+                            arrayOf(s.startedAt + s.durationSecs, s.startedAt, s.roundType),
+                        )
+                        existing[key] = true
+                    }
+                    continue
+                }
                 db.writableDatabase.execSQL(
-                    "INSERT INTO sessions (started_at, ended_at, round_type, duration_secs, completed) " +
-                        "VALUES (?, ?, ?, ?, ?)",
+                    "INSERT INTO sessions (started_at, ended_at, round_type, duration_secs, completed, synced) " +
+                        "VALUES (?, ?, ?, ?, ?, 1)",
                     arrayOf(
                         s.startedAt,
                         if (s.completed) s.startedAt + s.durationSecs else null,
@@ -306,7 +494,7 @@ object OssSync {
                         if (s.completed) 1 else 0,
                     ),
                 )
-                existing.add(key)
+                existing[key] = s.completed
                 added++
             }
             db.writableDatabase.setTransactionSuccessful()
@@ -317,38 +505,139 @@ object OssSync {
     }
 
     // -----------------------------------------------------------------------
-    // OSS 请求
+    // 腾讯云 COS 请求（q-sign-algorithm=sha1）
     // -----------------------------------------------------------------------
 
-    private fun rfc1123(ms: Long): String {
-        val fmt = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US)
-        fmt.timeZone = TimeZone.getTimeZone("GMT")
-        return fmt.format(Date(ms))
-    }
-
-    private fun sign(
-        secret: String,
-        method: String,
-        contentType: String,
-        date: String,
-        resource: String,
-    ): String {
-        val toSign = "$method\n\n$contentType\n$date\n$resource"
+    private fun hmacSha1Hex(key: ByteArray, data: ByteArray): String {
         val mac = Mac.getInstance("HmacSHA1")
-        mac.init(SecretKeySpec(secret.toByteArray(), "HmacSHA1"))
-        return Base64.encodeToString(mac.doFinal(toSign.toByteArray()), Base64.NO_WRAP)
+        mac.init(SecretKeySpec(key, "HmacSHA1"))
+        return mac.doFinal(data).joinToString("") { "%02x".format(it) }
     }
 
-    private fun open(cfg: Config, key: String, method: String, contentType: String = ""): HttpURLConnection {
-        val date = rfc1123(System.currentTimeMillis())
-        val resource = "/${cfg.bucketName}/$key"
-        val auth = sign(cfg.keySecret, method, contentType, date, resource)
+    private fun sha1Hex(data: ByteArray): String =
+        MessageDigest.getInstance("SHA-1").digest(data).joinToString("") { "%02x".format(it) }
+
+    /**
+     * RFC 3986 百分号编码（COS 要求大写十六进制，仅保留 `A-Za-z0-9-_.~`）。
+     *
+     * 与官方 Go SDK 的 `safeURLEncode` 等价：`encodeURIComponent` 之外还要额外
+     * 转义 `!'()*`。
+     */
+    private fun uriEncode(s: String): String {
+        val out = StringBuilder(s.length)
+        for (b in s.toByteArray(Charsets.UTF_8)) {
+            val c = b.toInt() and 0xFF
+            val ch = c.toChar()
+            if (ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' ||
+                ch == '-' || ch == '_' || ch == '.' || ch == '~'
+            ) {
+                out.append(ch)
+            } else {
+                out.append('%').append("%02X".format(c))
+            }
+        }
+        return out.toString()
+    }
+
+    /**
+     * 把 `(name, value)` 头列表编码成 COS 的 `HttpHeaders` 形式。
+     *
+     * COS 要求：头名转小写、头名与头值都做 URL 编码、按头名排序、用 `&` 连接成
+     * `key1=value1&key2=value2`（**不是** HTTP 的 `key: value` 形式）。
+     * 头值**不**转小写（与官方 Go/Java SDK 一致）。
+     * 返回 (httpHeaders, headerList)。
+     */
+    private fun cosHeaders(pairs: List<Pair<String, String>>): Pair<String, String> {
+        val items = pairs
+            .map { (k, v) -> k.lowercase() to uriEncode(v) }
+            .sortedBy { it.first }
+        val headerList = items.joinToString(";") { it.first }
+        val httpHeaders = items.joinToString("&") { (k, v) -> "$k=$v" }
+        return httpHeaders to headerList
+    }
+
+    /**
+     * 生成 COS 请求签名。
+     *
+     * ```text
+     * SignKey     = HMAC-SHA1(SecretKey, KeyTime)
+     * HttpString  = method\nuri_path\nquery_string\nhttp_headers\n
+     * StringToSign= sha1\nKeyTime\nsha1(HttpString)\n
+     * Signature   = HMAC-SHA1(SignKey, StringToSign)
+     * ```
+     */
+    private fun cosAuthorization(
+        secretId: String,
+        secretKey: String,
+        method: String,
+        uriPath: String,
+        query: String,
+        headerPairs: List<Pair<String, String>>,
+    ): String {
+        val now = System.currentTimeMillis() / 1000
+        // 签名有效期：现在 - 60s 到 现在 + 3600s，容忍设备时钟轻微偏差
+        val keyTime = "${now - 60};${now + 3600}"
+        return cosAuthorizationAt(
+            secretId, secretKey, method, uriPath, query, headerPairs, keyTime,
+        )
+    }
+
+    /** 与 [cosAuthorization] 相同，但显式传入 `KeyTime`，便于用固定向量做测试。 */
+    internal fun cosAuthorizationAt(
+        secretId: String,
+        secretKey: String,
+        method: String,
+        uriPath: String,
+        query: String,
+        headerPairs: List<Pair<String, String>>,
+        keyTime: String,
+    ): String {
+        val (httpHeaders, headerList) = cosHeaders(headerPairs)
+        val signKey = hmacSha1Hex(secretKey.toByteArray(), keyTime.toByteArray())
+        val httpString = "${method.lowercase()}\n$uriPath\n$query\n$httpHeaders\n"
+        val stringToSign = "sha1\n$keyTime\n${sha1Hex(httpString.toByteArray())}\n"
+        val signature = hmacSha1Hex(signKey.toByteArray(), stringToSign.toByteArray())
+
+        val paramList = queryNames(query)
+        return "q-sign-algorithm=sha1&q-ak=$secretId&q-sign-time=$keyTime" +
+            "&q-key-time=$keyTime&q-header-list=$headerList&q-url-param-list=$paramList" +
+            "&q-signature=$signature"
+    }
+
+    /** 从 `k=v&k2=v2` 形式的查询串里抽出参数名（分号分隔、已排序）。 */
+    private fun queryNames(query: String): String {
+        if (query.isEmpty()) return ""
+        return query.split('&')
+            .mapNotNull { it.substringBefore('=', "").takeIf { n -> n.isNotEmpty() } }
+            .sorted()
+            .joinToString(";")
+    }
+
+    private fun open(
+        cfg: Config,
+        key: String,
+        method: String,
+        contentType: String = "",
+    ): HttpURLConnection {
+        val uriPath = "/$key"
+        // 参与签名的头必须与实际发送的头完全一致
+        val headerPairs = buildList {
+            if (contentType.isNotEmpty()) add("content-type" to contentType)
+            add("host" to cfg.host)
+        }
+        val auth = cosAuthorization(
+            cfg.keyId,
+            cfg.keySecret,
+            method.lowercase(),
+            uriPath,
+            "",
+            headerPairs,
+        )
         val conn = URL(cfg.urlFor(key)).openConnection() as HttpURLConnection
         conn.requestMethod = method
         conn.connectTimeout = 20_000
         conn.readTimeout = 30_000
-        conn.setRequestProperty("Date", date)
-        conn.setRequestProperty("Authorization", cfg.authHeader(auth))
+        conn.setRequestProperty("Authorization", auth)
         if (contentType.isNotEmpty()) conn.setRequestProperty("Content-Type", contentType)
         return conn
     }
@@ -359,7 +648,7 @@ object OssSync {
         try {
             if (conn.responseCode == 404) return null to null
             if (conn.responseCode !in 200..299) {
-                throw IOException("OSS 返回 ${conn.responseCode}: ${readBody(conn)}")
+                throw IOException("COS 返回 ${conn.responseCode}: ${readBody(conn)}")
             }
             val etag = conn.getHeaderField("ETag")
             return conn.inputStream.use { it.readBytes() } to etag
@@ -386,7 +675,7 @@ object OssSync {
             conn.doOutput = true
             conn.outputStream.use { it.write(body) }
             if (conn.responseCode !in 200..299) {
-                throw IOException("OSS 返回 ${conn.responseCode}: ${readBody(conn)}")
+                throw IOException("COS 返回 ${conn.responseCode}: ${readBody(conn)}")
             }
         } finally {
             conn.disconnect()
@@ -409,18 +698,28 @@ object OssSync {
         putObject(cfg, MANIFEST_KEY, json.encodeToString(Manifest.serializer(), manifest).toByteArray())
     }
 
-    private fun deviceKey(id: String) = "$DEVICE_PREFIX$id.json"
+    private fun shardKey(id: String, seq: Int) = "$DEVICE_PREFIX$id/$seq.json"
 
-    private fun fetchDevice(cfg: Config, id: String): DevicePayload? {
-        val raw = getObject(cfg, deviceKey(id)).first ?: return null
+    /** 旧版（单文件全量）设备文件的 key，仅用于升级时回退读取。 */
+    private fun legacyDeviceKey(id: String) = "$DEVICE_PREFIX$id.json"
+
+    private fun fetchShard(cfg: Config, id: String, seq: Int): DevicePayload? {
+        val raw = getObject(cfg, shardKey(id, seq)).first ?: return null
         return runCatching { json.decodeFromString<DevicePayload>(String(raw, Charsets.UTF_8)) }
             .getOrNull()
     }
 
-    private fun pushDevice(cfg: Config, payload: DevicePayload) {
+    /** 读取旧版单文件设备数据（升级兼容）。 */
+    private fun fetchLegacyDevice(cfg: Config, id: String): DevicePayload? {
+        val raw = getObject(cfg, legacyDeviceKey(id)).first ?: return null
+        return runCatching { json.decodeFromString<DevicePayload>(String(raw, Charsets.UTF_8)) }
+            .getOrNull()
+    }
+
+    private fun pushShard(cfg: Config, id: String, seq: Int, payload: DevicePayload) {
         putObject(
             cfg,
-            deviceKey(payload.device),
+            shardKey(id, seq),
             json.encodeToString(DevicePayload.serializer(), payload).toByteArray(),
         )
     }
@@ -438,20 +737,34 @@ object OssSync {
             .apply()
     }
 
-    private fun readSeen(prefs: android.content.SharedPreferences): Map<String, Long> {
+    /**
+     * 读取「已见分片序号」。
+     *
+     * 旧版（阿里云 OSS 单文件覆盖）存的是 `设备:updated_at 时间戳`，
+     * 新格式是 `设备:分片序号`。时间戳（如 1796007620）会被当成分片序号，
+     * 导致 `seq > seen` 把所有分片都过滤掉 —— 永远拉不到数据。
+     *
+     * 分片序号是「从 0 开始的小整数」，因此把明显超出合理范围的值视为旧格式
+     * 并丢弃，让该设备重新全量拉取一次（合并是幂等的，不会重复计数）。
+     */
+    private fun readSeen(prefs: android.content.SharedPreferences): Map<String, Int> {
         val raw = prefs.getString(K_SEEN, null) ?: return emptyMap()
-        // 格式：id:updated_at,id:updated_at（避免依赖 Map 序列化器）
+        // 格式：id:seq,id:seq（避免依赖 Map 序列化器）
         return raw.split(',')
             .mapNotNull { part ->
                 val i = part.lastIndexOf(':')
-                if (i <= 0) null
-                else part.substring(0, i) to (part.substring(i + 1).toLongOrNull() ?: return@mapNotNull null)
+                if (i <= 0) return@mapNotNull null
+                val seq = part.substring(i + 1).toIntOrNull() ?: return@mapNotNull null
+                // 分片序号不可能超过 10000；更大的值一定是旧格式的时间戳
+                if (seq < 0 || seq > 10_000) return@mapNotNull null
+                part.substring(0, i) to seq
             }
             .toMap()
     }
 
-    private fun rememberSeen(prefs: android.content.SharedPreferences, id: String, updatedAt: Long) {
-        val next = readSeen(prefs) + (id to updatedAt)
+    private fun rememberSeen(prefs: android.content.SharedPreferences, id: String, seq: Int) {
+        val cur = readSeen(prefs)
+        val next = cur + (id to maxOf(cur[id] ?: seq, seq))
         val raw = next.entries.joinToString(",") { "${it.key}:${it.value}" }
         prefs.edit().putString(K_SEEN, raw).apply()
     }
@@ -468,7 +781,7 @@ object OssSync {
 
     private fun requireConfigured(cfg: Config) {
         if (!cfg.isConfigured) {
-            throw IOException("请先填写 AccessKey ID、AccessKey Secret 和 Bucket")
+            throw IOException("请先填写 SecretId、SecretKey 和 Bucket")
         }
     }
 }

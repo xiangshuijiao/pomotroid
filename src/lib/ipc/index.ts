@@ -87,7 +87,7 @@ export const onFloatingMenu = (
     (e) => cb(e.payload)
   );
 
-// --- 阿里云 OSS 云同步 ---
+// --- 腾讯云 COS 云同步 ---
 
 export interface SyncConfigView {
   access_key_id: string;
