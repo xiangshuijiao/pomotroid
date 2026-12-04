@@ -52,7 +52,7 @@ class PomotroidApp : Application() {
                 ReminderScheduler.refreshIdleLoop(
                     this@PomotroidApp,
                     s,
-                    timerRunning = timerEngine.isRunning(),
+                    timerState = timerEngine.state.value,
                 )
             }
         }
@@ -67,7 +67,7 @@ class PomotroidApp : Application() {
             ReminderScheduler.refreshIdleLoop(
                 this@PomotroidApp,
                 _settings.value,
-                timerRunning = timerEngine.isRunning(),
+                timerState = timerEngine.state.value,
             )
         }
     }

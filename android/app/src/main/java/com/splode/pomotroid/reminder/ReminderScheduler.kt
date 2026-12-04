@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import com.splode.pomotroid.settings.Settings
+import com.splode.pomotroid.timer.RoundType
+import com.splode.pomotroid.timer.TimerState
 
 /**
  * 番茄结束强提醒的调度器。
@@ -95,16 +97,16 @@ object ReminderScheduler {
      * 设置变更后重新评估空闲督促循环。
      *
      * - 关掉强提醒 → 结束循环；
-     * - 计时中 → 不需要督促；
+     * - 工作计时中 → 结束循环；休息计时中保留已开启的循环；
      * - 空闲且未在提醒窗口期 → 启动循环。
      */
-    fun refreshIdleLoop(context: Context, settings: Settings, timerRunning: Boolean) {
+    fun refreshIdleLoop(context: Context, settings: Settings, timerState: TimerState) {
         if (!settings.reminderEnabled) {
             cancel(context)
             return
         }
-        if (timerRunning) {
-            cancel(context)
+        if (timerState.isRunning) {
+            if (timerState.roundType == RoundType.WORK) cancel(context)
             return
         }
         startIdleLoop(context, settings)

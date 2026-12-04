@@ -11,8 +11,7 @@ import kotlinx.coroutines.runBlocking
  * 开机自启：重启后恢复提醒循环。
  *
  * 用户诉求：只要没在计时、也不在静默时段，就应该被定期督促开始工作。
- * 因此开机后统一走 [ReminderScheduler.refreshIdleLoop]，
- * 它内部会判断是否已有提醒窗口期，不会重复排闹钟。
+ * 设备重启会清除系统闹钟，因此需要重新安排空闲提醒。
  */
 class BootReceiver : BroadcastReceiver() {
 
@@ -23,10 +22,8 @@ class BootReceiver : BroadcastReceiver() {
         if (!settings.reminderEnabled) return
         if (app.timerEngine.state.value.isRunning) return
 
-        ReminderScheduler.refreshIdleLoop(
-            context = context,
-            settings = settings,
-            timerRunning = false,
-        )
+        // AlarmManager 不会在设备重启后保留闹钟，但 active 标志会保留。
+        ReminderScheduler.cancel(context)
+        ReminderScheduler.startIdleLoop(context, settings)
     }
 }

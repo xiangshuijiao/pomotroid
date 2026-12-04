@@ -95,21 +95,14 @@ class MainActivity : ComponentActivity() {
                     onTabConsumed = { requestedTab = -1 },
                     onToggle = {
                         app.timerEngine.toggle()
-                        // 开始/恢复计时后用户已经在干活，结束督促循环；
-                        // 暂停时重新进入循环（暂停等于没在专注）。
-                        if (app.timerEngine.isRunning()) {
-                            ReminderScheduler.cancel(this)
-                        } else {
-                            ReminderScheduler.refreshIdleLoop(
-                                this,
-                                settings,
-                                timerRunning = false,
-                            )
-                        }
+                        ReminderScheduler.refreshIdleLoop(
+                            this,
+                            settings,
+                            timerState = app.timerEngine.state.value,
+                        )
                     },
                     onReset = {
                         app.timerEngine.reset()
-                        ReminderScheduler.cancel(this)
                     },
                     onSkip = { app.timerEngine.skip() },
                     onInt = { k, v -> app.appScope.launch { app.settingsStore.setInt(k, v) } },

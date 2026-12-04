@@ -540,6 +540,8 @@ fn listen_events(
                     s.is_paused = false;
                     s.force_work = false;
                 }
+                let reminder_settings = settings.lock().unwrap().clone();
+                crate::reminder::start_idle_loop(&app, &reminder_settings);
                 let snapshot = build_snapshot(&sequence, &settings, &shared, &db);
                 let _ = app.emit("timer:reset", snapshot);
                 if let Some(ws) = app.try_state::<Arc<WsState>>() {

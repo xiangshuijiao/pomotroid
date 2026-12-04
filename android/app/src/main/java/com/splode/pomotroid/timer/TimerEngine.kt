@@ -2,6 +2,7 @@ package com.splode.pomotroid.timer
 
 import android.content.Context
 import com.splode.pomotroid.data.Db
+import com.splode.pomotroid.reminder.ReminderScheduler
 import com.splode.pomotroid.settings.Settings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -96,6 +97,7 @@ class TimerEngine(
             sessionId = db.insertSession(startedAt, st.roundType.key, st.totalSecs)
         }
 
+        if (st.roundType == RoundType.WORK) ReminderScheduler.cancel(context)
         runStartedAtMs = android.os.SystemClock.elapsedRealtime()
         pausedAccumMs = 0
         pauseStartedAtMs = 0
@@ -122,6 +124,7 @@ class TimerEngine(
     fun resume() {
         val st = _state.value
         if (!st.isPaused) return
+        if (st.roundType == RoundType.WORK) ReminderScheduler.cancel(context)
         runStartedAtMs = android.os.SystemClock.elapsedRealtime()
         pausedAccumMs = 0
         pauseStartedAtMs = 0
@@ -146,6 +149,8 @@ class TimerEngine(
             startedAtEpoch = 0,
         )
         baseElapsedSecs = 0
+        ReminderScheduler.cancel(context)
+        ReminderScheduler.startIdleLoop(context, settings)
     }
 
     /** 跳过当前轮：不计入统计，直接进入下一轮。 */

@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.splode.pomotroid.PomotroidApp
+import com.splode.pomotroid.timer.RoundType
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 
@@ -28,7 +29,8 @@ class ReminderReceiver : BroadcastReceiver() {
         if (!ReminderScheduler.isActive(context)) return
 
         // 用户已经开始下一轮了，提醒窗口期结束
-        if (app.timerEngine.state.value.isRunning) {
+        val timerState = app.timerEngine.state.value
+        if (timerState.isRunning && timerState.roundType == RoundType.WORK) {
             ReminderScheduler.cancel(context)
             return
         }
