@@ -401,19 +401,19 @@ pub fn stats_get_heatmap(db: State<'_, DbState>) -> Result<HeatmapStats, String>
 // ---------------------------------------------------------------------------
 
 /// 当前提醒状态（前端刷新后据此恢复遮罩）。
-#[tauri::command]
+#[tauri::command(async)]
 pub fn reminder_get_state(app: AppHandle) -> ReminderSnapshot {
     reminder::snapshot(&app)
 }
 
 /// 收起提醒遮罩（用户点「稍后」），再提醒定时继续有效。
-#[tauri::command]
+#[tauri::command(async)]
 pub fn reminder_dismiss(app: AppHandle) {
     reminder::dismiss(&app);
 }
 
 /// 从提醒里直接开始下一个番茄。
-#[tauri::command]
+#[tauri::command(async)]
 pub fn reminder_start_next_work(app: AppHandle) {
     reminder::start_next_work(&app);
 }
@@ -615,7 +615,7 @@ pub async fn workday_today(db: State<'_, DbState>) -> Result<serde_json::Value, 
 ///
 /// 必须同时更新内存中的 `SettingsState`：强提醒的定时线程与 `is_quiet_now()`
 /// 读的是这份缓存，只写数据库会导致「已跳过但 10 分钟后照样弹窗」。
-#[tauri::command]
+#[tauri::command(async)]
 pub fn quiet_snooze(
     db: State<'_, DbState>,
     settings_state: State<'_, crate::settings::SettingsState>,
@@ -637,9 +637,10 @@ pub fn quiet_snooze(
             .map_err(|e| e.to_string())?;
     }
     // 立刻同步到内存缓存，让正在运行的提醒线程读到新值
-    if let Ok(mut cache) = settings_state.lock() {
-        cache.quiet_snooze_until = until;
-    }
+    settings_state.lock().map_err(|e| {
+        log::error!("[reminder] failed to update snooze cache: {e}");
+        e.to_string()
+    })?.quiet_snooze_until = until;
     log::info!("[reminder] 临时跳过至 {until}（{minutes} 分钟）");
     Ok(until)
 }

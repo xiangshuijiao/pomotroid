@@ -3,10 +3,33 @@ package com.splode.pomotroid.reminder
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import com.splode.pomotroid.PomotroidApp
 import com.splode.pomotroid.timer.RoundType
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+
+internal fun BroadcastReceiver.processReminderAsync(
+    app: PomotroidApp,
+    tag: String,
+    block: suspend () -> Unit,
+) {
+    val pendingResult = goAsync()
+    app.appScope.launch {
+        try {
+            withTimeout(8_000) { block() }
+        } catch (e: CancellationException) {
+            Log.w(tag, "Reminder processing cancelled or timed out", e)
+            throw e
+        } catch (e: java.io.IOException) {
+            Log.e(tag, "Failed to read reminder settings", e)
+        } finally {
+            pendingResult.finish()
+        }
+    }
+}
 
 /**
  * 定时提醒的接收器：闹钟到点后弹出全屏提醒，并排好下一次。
@@ -19,7 +42,13 @@ class ReminderReceiver : BroadcastReceiver() {
         if (intent.action != ReminderScheduler.ACTION_REMINDER) return
 
         val app = context.applicationContext as? PomotroidApp ?: return
-        val settings = runBlocking { app.settingsStore.flow.first() }
+        processReminderAsync(app, "ReminderReceiver") {
+            handleReminder(context, intent, app)
+        }
+    }
+
+    private suspend fun handleReminder(context: Context, intent: Intent, app: PomotroidApp) {
+        val settings = app.settingsStore.flow.first()
         if (!settings.reminderEnabled) {
             ReminderScheduler.cancel(context)
             return

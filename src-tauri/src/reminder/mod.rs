@@ -241,12 +241,13 @@ pub fn on_work_completed(app: &AppHandle, settings: &Settings) {
         return;
     };
 
+    // Window getters wait for the UI thread; never hold the reminder lock here.
+    let saved = capture_window(app);
     let (generation, payload) = {
         let mut inner = state.inner.lock().unwrap();
         inner.generation += 1;
         let generation = inner.generation;
 
-        let saved = capture_window(app);
         let active = ActiveReminder {
             work_ended_at: Instant::now(),
             popup_count: 1,
@@ -345,7 +346,7 @@ pub fn refresh_idle_loop(app: &AppHandle, settings: &Settings) {
 /// 每一轮都会重新判断静默状态：处于静默时段或临时跳过窗口内时**不弹窗**，
 /// 但循环继续，等静默结束后下一次定时会正常弹出。
 fn schedule_next_popup(app: AppHandle, generation: u64) {
-    std::thread::Builder::new()
+    if let Err(e) = std::thread::Builder::new()
         .name("reminder-timer".to_string())
         .spawn(move || loop {
             let interval = {
@@ -392,10 +393,16 @@ fn schedule_next_popup(app: AppHandle, generation: u64) {
                 build_payload(active, &s, true)
             };
 
+            log::info!(
+                "[reminder] presenting popup={} generation={generation} idle={} fullscreen={}",
+                payload.popup_count, payload.idle, payload.fullscreen
+            );
             present_window(&app, true, payload.fullscreen);
             let _ = app.emit("reminder:show", payload);
         })
-        .ok();
+    {
+        log::error!("[reminder] failed to spawn reminder timer: {e}");
+    }
 }
 
 /// 提醒处理完之后收起所有 App 界面，只保留悬浮球。
@@ -449,6 +456,10 @@ pub fn dismiss(app: &AppHandle) {
         let Some(active) = inner.active.as_mut() else {
             return;
         };
+        log::info!(
+            "[reminder] dismiss popup={} idle={} (repeat loop retained)",
+            active.popup_count, active.idle
+        );
         active.visible = false;
         active.saved_window.clone()
     };
@@ -456,6 +467,7 @@ pub fn dismiss(app: &AppHandle) {
     let _ = app.emit("reminder:hide", ());
     // 收起全部界面，只留悬浮球（避免用户还要手动关一堆窗口才能干活）
     hide_all_gui(app);
+    log::info!("[reminder] dismiss finished; GUI hidden, process remains running");
 }
 
 /// 结束整个提醒窗口期（用户真正开始/重置下一轮时）。

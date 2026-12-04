@@ -12,6 +12,8 @@ use crate::settings::Settings;
 
 pub const LABEL: &str = "floating";
 
+static SYNC_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// 右键菜单项 ID。菜单由 Rust 侧创建，事件通过 `floating:menu` 回传前端。
 pub const MENU_TOGGLE: &str = "floating-toggle";
 pub const MENU_RESET: &str = "floating-reset";
@@ -119,6 +121,25 @@ fn build_window(app: &AppHandle, settings: &Settings) -> Option<tauri::WebviewWi
 ///
 /// `main_in_background` 由调用方根据主窗口状态传入。
 pub fn sync(app: &AppHandle, settings: &Settings, main_in_background: bool) {
+    // Serialize creation with settings updates and focus-event workers.
+    let _guard = match SYNC_LOCK.lock() {
+        Ok(guard) => guard,
+        Err(e) => {
+            log::error!("[floating] synchronization lock poisoned: {e}");
+            return;
+        }
+    };
+    // A queued focus worker may carry settings from before the user disabled the ball.
+    let settings = match app.try_state::<crate::settings::SettingsState>() {
+        Some(state) => match state.lock() {
+            Ok(settings) => settings.clone(),
+            Err(e) => {
+                log::error!("[floating] settings lock poisoned: {e}");
+                return;
+            }
+        },
+        None => settings.clone(),
+    };
     let existing = app.get_webview_window(LABEL);
 
     if !settings.floating_ball_enabled {
@@ -130,7 +151,7 @@ pub fn sync(app: &AppHandle, settings: &Settings, main_in_background: bool) {
 
     let win = match existing {
         Some(w) => w,
-        None => match build_window(app, settings) {
+        None => match build_window(app, &settings) {
             Some(w) => {
                 // 首次创建：放到屏幕右下角，避免出现在屏幕外或遮挡内容
                 place_default(&w);
@@ -175,14 +196,22 @@ pub fn main_in_background(app: &AppHandle) -> bool {
 /// `force_background` 为 `None` 时按主窗口实际状态判断；`Some(true)` 强制按
 /// 「主窗口在后台」处理（例如刚隐藏到托盘时）。
 pub fn sync_from_state(app: &AppHandle, force_background: Option<bool>) {
-    let Some(settings) = app
-        .try_state::<crate::settings::SettingsState>()
-        .map(|s| s.lock().unwrap().clone())
-    else {
-        return;
-    };
-    let in_background = force_background.unwrap_or_else(|| main_in_background(app));
-    sync(app, &settings, in_background);
+    // WebView2 creation must not block a native window/tray event handler.
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(state) = app.try_state::<crate::settings::SettingsState>() else {
+            return;
+        };
+        let settings = match state.lock() {
+            Ok(settings) => settings.clone(),
+            Err(e) => {
+                log::error!("[floating] settings lock poisoned: {e}");
+                return;
+            }
+        };
+        let in_background = force_background.unwrap_or_else(|| main_in_background(&app));
+        sync(&app, &settings, in_background);
+    });
 }
 
 /// 把悬浮球放到屏幕右下角（首次显示时调用，避免出现在屏幕外）。

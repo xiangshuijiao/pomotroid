@@ -141,7 +141,8 @@ pub fn run() {
         .setup(|app| {
             // Capture Rust panics to the log file before the process terminates.
             std::panic::set_hook(Box::new(|info| {
-                log::error!("PANIC: {info}");
+                log::error!("PANIC: {info}\n{}", std::backtrace::Backtrace::force_capture());
+                log::logger().flush();
             }));
 
             let app_data_dir = resolve_data_dir(app.handle());
@@ -468,7 +469,7 @@ pub fn run() {
 
             // Persist window position/size on move and resize, and close child windows
             // when the main window is truly closed (not hidden to tray).
-            let db_for_close = db.clone();
+            let settings_for_close = Arc::clone(&settings_state);
             let win_for_close = main_window.clone();
             let app_for_close = app.handle().clone();
             let db_for_pos = db.clone();
@@ -476,12 +477,15 @@ pub fn run() {
             main_window.on_window_event(move |event| {
                 match event {
                     tauri::WindowEvent::CloseRequested { api, .. } => {
-                        let hide = db_for_close
-                            .lock()
-                            .ok()
-                            .and_then(|conn| settings::load(&conn).ok())
-                            .map(|s| s.min_to_tray_on_close)
-                            .unwrap_or(false);
+                        let hide = match settings_for_close.lock() {
+                            Ok(settings) => settings.min_to_tray_on_close,
+                            Err(e) => {
+                                api.prevent_close();
+                                log::error!("[window] cannot read close policy; close prevented: {e}");
+                                return;
+                            }
+                        };
+                        log::info!("[window] main close requested: hide_to_tray={hide}");
                         if hide {
                             api.prevent_close();
                             let _ = win_for_close.hide();
@@ -495,6 +499,10 @@ pub fn run() {
                                 }
                             }
                         }
+                    }
+                    tauri::WindowEvent::Destroyed => {
+                        log::warn!("[window] main destroyed");
+                        log::logger().flush();
                     }
                     tauri::WindowEvent::Moved(pos) => {
                         if let Ok(conn) = db_for_pos.lock() {
@@ -597,6 +605,17 @@ pub fn run() {
             stale_install_path,
             remove_stale_install,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_, event| match event {
+            tauri::RunEvent::ExitRequested { code, .. } => {
+                log::info!("[app] exit requested: code={code:?}");
+                log::logger().flush();
+            }
+            tauri::RunEvent::Exit => {
+                log::info!("[app] event loop exited");
+                log::logger().flush();
+            }
+            _ => {}
+        });
 }

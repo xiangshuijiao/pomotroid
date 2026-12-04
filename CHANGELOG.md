@@ -1,3 +1,14 @@
+## [Unreleased]
+
+### Reliability
+
+- Move floating-window synchronization out of Windows native event handlers and serialize window creation to avoid WebView2 deadlocks and duplicate windows.
+- Read the in-memory close-to-tray policy instead of treating a database read failure as permission to exit; re-read floating settings after queued workers acquire the synchronization lock.
+- Release the reminder mutex before querying window state; run reminder IPC handlers off the UI thread.
+- Run snooze writes off the UI thread, report cache-update failures, and log repeated popup/dismiss transitions for delay-related termination investigations.
+- Process Android reminder and boot broadcasts asynchronously with a bounded settings-read timeout, retaining the broadcast until processing finishes.
+- Log main-window destruction, application exit requests and panic backtraces. These diagnostics distinguish normal shutdown from an abrupt termination; the December 4 termination has not yet been attributed to a specific cause.
+
 ## [v1.7.1] - 2026-05-11
 
 ### Bug Fixes
