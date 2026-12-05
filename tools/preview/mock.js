@@ -72,6 +72,7 @@
       reminder_auto_dismiss: false,
       reminder_auto_dismiss_secs: 15,
       reminder_require_manual_work: true,
+      reminder_paused_start_new_work: true,
       floating_ball_enabled: true,
       floating_ball_opacity: 90,
       floating_ball_size: 120,
@@ -127,10 +128,23 @@
       popupCount: 0,
       nextPopupAt: 0,
       strong: true,
+      paused: false,
+      idle: false,
     };
 
     /** Set when the user asks to start the next focus round right away. */
     let forceWork = false;
+    let lastTask = '';
+    let pendingTask = null;
+    const taskSnapshot = () => ({ required: pendingTask !== null, task: lastTask });
+    function requestTask(forced) {
+      if (pendingTask === null) pendingTask = forced;
+      emit('focus:task-required', taskSnapshot());
+    }
+    function cancelTask() {
+      pendingTask = null;
+      emit('focus:task-required', taskSnapshot());
+    }
 
     const snapshot = () => ({
       round_type: timer.round_type,
@@ -147,6 +161,7 @@
     function buildReminderPayload(strong) {
       return {
         strong,
+        idle: reminder.idle,
         fullscreen: settings.reminder_fullscreen,
         popup_count: reminder.popupCount,
         interval_secs: Math.max(1, settings.reminder_interval_mins) * 60,
@@ -168,6 +183,8 @@
     function startReminder() {
       if (!settings.reminder_enabled) return;
       reminder.active = true;
+      reminder.paused = false;
+      reminder.idle = false;
       reminder.endedAt = Date.now();
       reminder.popupCount = 0;
       reminder.nextPopupAt =
@@ -178,8 +195,21 @@
     function endReminder() {
       reminder.active = false;
       reminder.visible = false;
+      reminder.paused = false;
+      reminder.idle = false;
       reminder.popupCount = 0;
       emit('reminder:hide', null);
+    }
+
+    function startPauseReminder() {
+      if (!settings.reminder_enabled || reminder.active) return;
+      reminder.active = true;
+      reminder.paused = true;
+      reminder.idle = true;
+      reminder.endedAt = Date.now();
+      reminder.popupCount = 0;
+      reminder.nextPopupAt =
+        Date.now() + (Math.max(1, settings.reminder_interval_mins) * 60 * 1000) / SPEED;
     }
 
     function advanceRound() {
@@ -211,11 +241,14 @@
       timer.is_running =
         forced ||
         (timer.round_type === 'work'
-          ? settings.auto_start_work && !requireManualWork
+          ? false
           : settings.auto_start_break);
       timer.is_paused = false;
 
       emit('timer:round-change', snapshot());
+      if (timer.round_type === 'work' && !forced && settings.auto_start_work && !requireManualWork) {
+        requestTask(false);
+      }
     }
 
     function tickTimer(dtSecs) {
@@ -307,14 +340,45 @@
         case 'timer_get_state':
           return snapshot();
 
+        case 'focus_task_get':
+          return taskSnapshot();
+        case 'focus_task_cancel':
+          cancelTask();
+          return null;
+        case 'focus_task_confirm': {
+          const task = args.task.trim();
+          if (!task) throw new Error('Top1 task is required');
+          if (pendingTask === null) throw new Error('No focus start is pending');
+          lastTask = task;
+          const forced = pendingTask;
+          cancelTask();
+          endReminder();
+          if (forced && timer.round_type !== 'work') {
+            forceWork = true;
+            timer.elapsed_secs = timer.total_secs;
+            advanceRound();
+          } else {
+            if (forced && timer.round_type === 'work') timer.elapsed_secs = 0;
+            timer.is_running = true;
+            timer.is_paused = false;
+            emit('timer:resumed', { elapsed_secs: Math.floor(timer.elapsed_secs) });
+          }
+          return null;
+        }
+
         case 'timer_toggle':
           if (timer.is_running) {
             timer.is_running = false;
             timer.is_paused = true;
+            startPauseReminder();
             emit('timer:paused', { elapsed_secs: Math.floor(timer.elapsed_secs) });
           } else {
+            if (timer.round_type === 'work' && !timer.is_paused) {
+              requestTask(false);
+              return null;
+            }
             // Starting a focus round ends the reminder window; resuming a break does not.
-            if (timer.round_type === 'work' && timer.elapsed_secs === 0) endReminder();
+            if (timer.round_type === 'work' || reminder.paused) endReminder();
             timer.is_running = true;
             timer.is_paused = false;
             emit('timer:resumed', { elapsed_secs: Math.floor(timer.elapsed_secs) });
@@ -322,6 +386,7 @@
           return null;
 
         case 'timer_reset':
+          cancelTask();
           timer.elapsed_secs = 0;
           timer.is_running = false;
           timer.is_paused = false;
@@ -331,11 +396,13 @@
           return null;
 
         case 'timer_restart_round':
+          cancelTask();
           timer.elapsed_secs = 0;
           emit('timer:reset', snapshot());
           return null;
 
         case 'timer_skip':
+          cancelTask();
           timer.elapsed_secs = timer.total_secs;
           advanceRound();
           return null;
@@ -358,20 +425,13 @@
           return null;
 
         case 'reminder_start_next_work': {
-          endReminder();
-          if (timer.round_type !== 'work') {
-            // Skipping the break: the next work round must start regardless of
-            // the "manual start only" rule, otherwise the button does nothing.
-            forceWork = true;
-            timer.elapsed_secs = timer.total_secs;
-            advanceRound();
-            return null;
+          if (timer.is_paused && !settings.reminder_paused_start_new_work) {
+            cancelTask();
+            reminder.visible = false;
+            emit('reminder:hide', null);
+            return invoke('timer_toggle');
           }
-          timer.elapsed_secs = 0;
-          timer.total_secs = roundDuration('work');
-          timer.is_running = true;
-          timer.is_paused = false;
-          emit('timer:round-change', snapshot());
+          requestTask(true);
           return null;
         }
 

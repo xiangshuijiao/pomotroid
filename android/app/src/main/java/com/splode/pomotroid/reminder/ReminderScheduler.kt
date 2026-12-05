@@ -36,6 +36,7 @@ object ReminderScheduler {
     private const val KEY_ACTIVE = "active"
     private const val KEY_WORK_ENDED_AT = "work_ended_at"
     private const val KEY_POPUP_COUNT = "popup_count"
+    private const val KEY_PAUSED = "paused"
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -43,11 +44,12 @@ object ReminderScheduler {
     /** 提醒窗口期是否仍然有效。 */
     fun isActive(context: Context): Boolean = prefs(context).getBoolean(KEY_ACTIVE, false)
 
-    private fun setActive(context: Context, active: Boolean, workEndedAt: Long = 0, popupCount: Int = 0) {
+    private fun setActive(context: Context, active: Boolean, workEndedAt: Long = 0, popupCount: Int = 0, paused: Boolean = false) {
         prefs(context).edit()
             .putBoolean(KEY_ACTIVE, active)
             .putLong(KEY_WORK_ENDED_AT, workEndedAt)
             .putInt(KEY_POPUP_COUNT, popupCount)
+            .putBoolean(KEY_PAUSED, paused)
             .apply()
     }
 
@@ -85,12 +87,26 @@ object ReminderScheduler {
      *   静默一结束就自动恢复提醒（与番茄结束后的行为一致）。
      */
     fun startIdleLoop(context: Context, settings: Settings) {
+        startWaitingLoop(context, settings, paused = false)
+    }
+
+    fun onTimerPaused(context: Context, settings: Settings) {
+        startWaitingLoop(context, settings, paused = true)
+    }
+
+    private fun startWaitingLoop(context: Context, settings: Settings, paused: Boolean) {
         if (!settings.reminderEnabled) return
         // 已经在提醒窗口期（番茄刚结束）就不要重复启动
         if (isActive(context)) return
         val now = System.currentTimeMillis()
-        setActive(context, true, now, 0)
+        setActive(context, true, now, 0, paused)
         scheduleNext(context, settings, popupCount = 1, workEndedAt = now, idle = true)
+    }
+
+    fun onTimerResumed(context: Context, roundType: RoundType) {
+        if (roundType == RoundType.WORK || prefs(context).getBoolean(KEY_PAUSED, false)) {
+            cancel(context)
+        }
     }
 
     /**
@@ -106,10 +122,10 @@ object ReminderScheduler {
             return
         }
         if (timerState.isRunning) {
-            if (timerState.roundType == RoundType.WORK) cancel(context)
+            onTimerResumed(context, timerState.roundType)
             return
         }
-        startIdleLoop(context, settings)
+        if (timerState.isPaused) onTimerPaused(context, settings) else startIdleLoop(context, settings)
     }
 
     /** 当前是否应静默（静默时段内，或处于临时跳过窗口）。 */
@@ -144,7 +160,7 @@ object ReminderScheduler {
             strong = true,
             popupCount = popupCount,
             workEndedAt = workEndedAt,
-            idle = idle,
+            idle = idle || prefs(context).getBoolean(KEY_PAUSED, false),
         )
 
         val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -194,6 +210,7 @@ object ReminderScheduler {
             strong = true,
             popupCount = popupCount(context) + 1,
             workEndedAt = workEndedAt(context),
+            idle = prefs(context).getBoolean(KEY_PAUSED, false),
         )
 
         val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

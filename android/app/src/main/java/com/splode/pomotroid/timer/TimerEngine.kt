@@ -1,9 +1,12 @@
 package com.splode.pomotroid.timer
 
 import android.content.Context
+import android.content.Intent
+import android.util.Log
 import com.splode.pomotroid.data.Db
 import com.splode.pomotroid.reminder.ReminderScheduler
 import com.splode.pomotroid.settings.Settings
+import com.splode.pomotroid.settings.SettingsStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -26,6 +29,10 @@ class TimerEngine(
 ) {
     private val _state = MutableStateFlow(TimerState())
     val state: StateFlow<TimerState> = _state.asStateFlow()
+
+    data class FocusTaskRequest(val forceWork: Boolean)
+    private val _focusTaskRequest = MutableStateFlow<FocusTaskRequest?>(null)
+    val focusTaskRequest: StateFlow<FocusTaskRequest?> = _focusTaskRequest.asStateFlow()
 
     private var settings: Settings = Settings()
     private var tickJob: Job? = null
@@ -89,6 +96,54 @@ class TimerEngine(
     fun start() {
         val st = _state.value
         if (st.isRunning) return
+        if (st.isPaused) {
+            resume()
+            return
+        }
+        if (st.roundType == RoundType.WORK) {
+            requestFocusTask(forceWork = false)
+            return
+        }
+        startConfirmed()
+    }
+
+    private fun requestFocusTask(forceWork: Boolean) {
+        if (_focusTaskRequest.value == null) {
+            _focusTaskRequest.value = FocusTaskRequest(forceWork)
+        }
+        context.startActivity(Intent(context, FocusTaskActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        })
+    }
+
+    fun cancelFocusTask() {
+        _focusTaskRequest.value = null
+    }
+
+    suspend fun confirmFocusTask(task: String) {
+        val normalized = task.trim()
+        if (normalized.isEmpty()) {
+            Log.w("TimerEngine", "Rejected empty Top1 task")
+            throw IllegalArgumentException("请填写 Top1 要处理事项")
+        }
+        val request = requireNotNull(_focusTaskRequest.value) { "没有等待确认的专注" }
+        val st = _state.value
+        require(request.forceWork || (!st.isRunning && !st.isPaused && st.roundType == RoundType.WORK)) {
+            "计时状态已改变，请重新开始"
+        }
+        SettingsStore(context).setString("focus_top1", normalized)
+        require(_focusTaskRequest.value === request) { "专注请求已取消，请重新开始" }
+        val current = _state.value
+        require(request.forceWork || (!current.isRunning && !current.isPaused && current.roundType == RoundType.WORK)) {
+            "计时状态已改变，请重新开始"
+        }
+        if (request.forceWork) forceStartWorkConfirmed() else startConfirmed()
+        _focusTaskRequest.value = null
+    }
+
+    private fun startConfirmed() {
+        val st = _state.value
+        if (st.isRunning) return
 
         var sessionId = st.sessionId
         var startedAt = st.startedAtEpoch
@@ -119,12 +174,14 @@ class TimerEngine(
         stopTicking()
         baseElapsedSecs = elapsed
         _state.value = st.copy(elapsedSecs = elapsed, isRunning = false, isPaused = true)
+        ReminderScheduler.onTimerPaused(context, settings)
     }
 
     fun resume() {
         val st = _state.value
         if (!st.isPaused) return
-        if (st.roundType == RoundType.WORK) ReminderScheduler.cancel(context)
+        cancelFocusTask()
+        ReminderScheduler.onTimerResumed(context, st.roundType)
         runStartedAtMs = android.os.SystemClock.elapsedRealtime()
         pausedAccumMs = 0
         pauseStartedAtMs = 0
@@ -135,6 +192,7 @@ class TimerEngine(
 
     /** 重置当前轮：丢弃未完成记录，回到本轮起点。 */
     fun reset() {
+        cancelFocusTask()
         stopTicking()
         val st = _state.value
         if (st.sessionId >= 0) db.deleteSession(st.sessionId)
@@ -155,6 +213,7 @@ class TimerEngine(
 
     /** 跳过当前轮：不计入统计，直接进入下一轮。 */
     fun skip() {
+        cancelFocusTask()
         stopTicking()
         val st = _state.value
         if (st.sessionId >= 0) db.deleteSession(st.sessionId)
@@ -182,6 +241,14 @@ class TimerEngine(
      * 这里就是那个显式触发入口。
      */
     fun forceStartWork() {
+        if (_state.value.isPaused && !settings.reminderPausedStartNewWork) {
+            resume()
+            return
+        }
+        requestFocusTask(forceWork = true)
+    }
+
+    private fun forceStartWorkConfirmed() {
         stopTicking()
         val st = _state.value
         if (st.sessionId >= 0) db.deleteSession(st.sessionId)
@@ -198,7 +265,7 @@ class TimerEngine(
             startedAtEpoch = 0,
         )
         baseElapsedSecs = 0
-        start()
+        startConfirmed()
     }
 
     /** 进程重建后恢复运行中的计时（Service 重启时调用）。 */

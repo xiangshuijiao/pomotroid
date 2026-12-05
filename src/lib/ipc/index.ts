@@ -25,6 +25,16 @@ export const timerRestartRound = () => invoke<void>('timer_restart_round');
 export const timerSkip = () => invoke<void>('timer_skip');
 export const getTimerState = () => invoke<TimerState>('timer_get_state');
 
+export interface FocusTaskSnapshot {
+  required: boolean;
+  task: string;
+}
+export const getFocusTask = () => invoke<FocusTaskSnapshot>('focus_task_get');
+export const confirmFocusTask = (task: string) => invoke<void>('focus_task_confirm', { task });
+export const cancelFocusTask = () => invoke<void>('focus_task_cancel');
+export const onFocusTaskRequired = (cb: (state: FocusTaskSnapshot) => void) =>
+  listen<FocusTaskSnapshot>('focus:task-required', (event) => cb(event.payload));
+
 // --- Settings commands ---
 
 export const getSettings = () => invoke<Settings>('settings_get');

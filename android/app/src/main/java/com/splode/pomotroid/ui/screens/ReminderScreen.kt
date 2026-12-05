@@ -64,6 +64,8 @@ fun ReminderScreen(
     onSnooze: (Int) -> Unit = {},
     /** true：启动时的「督促开始工作」提醒（没有番茄刚结束）。 */
     idle: Boolean = false,
+    resumeCurrent: Boolean = false,
+    paused: Boolean = false,
 ) {
     val c = themeColors
     val accent = c.focusRound
@@ -134,7 +136,7 @@ fun ReminderScreen(
             Spacer(Modifier.height(40.dp))
 
             Text(
-                text = "该工作了",
+                text = if (paused) "计时已暂停" else "该工作了",
                 fontSize = 40.sp,
                 fontWeight = FontWeight.Bold,
                 color = c.foreground,
@@ -144,7 +146,9 @@ fun ReminderScreen(
             Spacer(Modifier.height(14.dp))
 
             Text(
-                text = if (popupCount <= 1) {
+                text = if (paused) {
+                    "暂停时间到了，请继续计时或开始新的番茄。"
+                } else if (popupCount <= 1) {
                     if (idle) "还没开始今天的第一个番茄，现在就点" else "番茄已结束，开始下一个吧"
                 } else {
                     "已经提醒你 $popupCount 次了"
@@ -174,7 +178,7 @@ fun ReminderScreen(
                 Icon(Icons.Default.PlayArrow, null, tint = Color.White)
                 Spacer(Modifier.size(8.dp))
                 Text(
-                    "开始下一个番茄",
+                    if (resumeCurrent) "继续当前计时" else "开始下一个番茄",
                     fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Color.White,

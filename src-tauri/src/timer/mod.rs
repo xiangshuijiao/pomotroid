@@ -62,6 +62,7 @@ struct TimerShared {
 // ---------------------------------------------------------------------------
 
 pub struct TimerController {
+    app: AppHandle,
     engine: EngineHandle,
     sequence: Arc<Mutex<SequenceState>>,
     settings: Arc<Mutex<Settings>>,
@@ -103,12 +104,13 @@ impl TimerController {
         let engine_thread = engine.clone();
         let tray_thread = Arc::clone(&tray);
         let db_thread = db.clone();
+        let app_thread = app.clone();
 
         std::thread::Builder::new()
             .name("timer-events".to_string())
             .spawn(move || {
                 listen_events(
-                    app,
+                    app_thread,
                     event_rx,
                     ListenContext {
                         sequence: seq_thread,
@@ -123,6 +125,7 @@ impl TimerController {
             .expect("failed to spawn timer event listener");
 
         Self {
+            app,
             engine,
             sequence,
             settings: settings_arc,
@@ -141,11 +144,20 @@ impl TimerController {
             log::info!("[timer] pause");
             self.engine.send(TimerCommand::Pause);
         } else if s.is_paused {
+            drop(s);
+            if let Err(e) = crate::focus::cancel_request(&self.app) {
+                log::error!("[focus] failed to cancel task on resume: {e}");
+            }
             // 必须用引擎的 Paused 阶段判断，而不�?elapsed_secs > 0�?
             // 开始后立刻暂停�?elapsed 仍为 0，此时发 Start 会被引擎丢弃�?
             log::info!("[timer] resume");
             self.engine.send(TimerCommand::Resume);
         } else {
+            drop(s);
+            if self.sequence.lock().unwrap().current_round == RoundType::Work {
+                crate::focus::request(&self.app, false);
+                return;
+            }
             log::info!("[timer] start");
             self.engine.send(TimerCommand::Start);
         }
@@ -153,6 +165,9 @@ impl TimerController {
 
     pub fn reset(&self) {
         log::info!("[timer] reset");
+        if let Err(e) = crate::focus::cancel_request(&self.app) {
+            log::error!("[focus] failed to cancel task on reset: {e}");
+        }
         self.sequence.lock().unwrap().reset();
         // Send only Reset �?the event listener's Reset handler will follow up
         // with Prime once the engine is confirmed Idle. Sending a duration
@@ -165,11 +180,17 @@ impl TimerController {
     /// preserved �?only the elapsed time is zeroed.
     pub fn restart_round(&self) {
         log::info!("[timer] restart round");
+        if let Err(e) = crate::focus::cancel_request(&self.app) {
+            log::error!("[focus] failed to cancel task on restart: {e}");
+        }
         self.engine.send(TimerCommand::Reset);
     }
 
     pub fn skip(&self) {
         log::info!("[timer] skip");
+        if let Err(e) = crate::focus::cancel_request(&self.app) {
+            log::error!("[focus] failed to cancel task on skip: {e}");
+        }
         self.engine.send(TimerCommand::Skip);
     }
 
@@ -198,6 +219,34 @@ impl TimerController {
     /// 让下一轮不受「必须手动开始」的约束直接启动；若已经在工作段，则直接
     /// Start（引擎处�?Idle 时从 0 开始）�?
     pub fn force_start_work(&self) {
+        let start_new = self.settings.lock().unwrap().reminder_paused_start_new_work;
+        let paused = self.shared.lock().unwrap().is_paused;
+        if paused && !start_new {
+            if let Err(e) = crate::focus::cancel_request(&self.app) {
+                log::error!("[focus] failed to cancel task on reminder resume: {e}");
+            }
+            self.engine.send(TimerCommand::Resume);
+            let is_break = self.sequence.lock().unwrap().current_round != RoundType::Work;
+            if is_break {
+                crate::reminder::dismiss(&self.app);
+            }
+            return;
+        }
+        crate::focus::request(&self.app, true);
+    }
+
+    pub(crate) fn start_confirmed_work(&self, force_work: bool) -> Result<(), String> {
+        if !force_work {
+            let seq = self.sequence.lock().unwrap();
+            let shared = self.shared.lock().unwrap();
+            if seq.current_round == RoundType::Work && !shared.is_running && !shared.is_paused {
+                self.engine.send(TimerCommand::Start);
+            } else {
+                log::warn!("[focus] timer changed before confirmed start");
+                return Err("Timer changed before task confirmation".into());
+            }
+            return Ok(());
+        }
         let is_work = {
             let seq = self.sequence.lock().unwrap();
             seq.current_round == RoundType::Work
@@ -206,10 +255,15 @@ impl TimerController {
             log::info!("[timer] force start work: skipping current break");
             self.shared.lock().unwrap().force_work = true;
             self.engine.send(TimerCommand::Skip);
-            return;
+            return Ok(());
         }
         log::info!("[timer] force start work");
+        let shared = self.shared.lock().unwrap();
+        if shared.is_paused || shared.is_running {
+            self.engine.send(TimerCommand::Reset);
+        }
         self.engine.send(TimerCommand::Start);
+        Ok(())
     }
 
     // --- Query ---
@@ -247,7 +301,7 @@ impl TimerController {
         self.sequence.lock().unwrap().work_rounds_total = new.long_break_interval;
         *self.settings.lock().unwrap() = new;
         let s = self.shared.lock().unwrap();
-        let is_idle = !s.is_running && s.elapsed_secs == 0;
+        let is_idle = !s.is_running && !s.is_paused && s.elapsed_secs == 0;
         drop(s);
         if is_idle {
             self.reconfigure();
@@ -461,7 +515,11 @@ fn listen_events(
                     };
                 if should_auto {
                     log::debug!("[timer] auto-starting {}", next_round.as_str());
-                    engine.send(TimerCommand::Start);
+                    if next_round == RoundType::Work && !forced_work {
+                        crate::focus::request(&app, false);
+                    } else {
+                        engine.send(TimerCommand::Start);
+                    }
                 } else {
                     // Timer is idle waiting for the user to start the new round.
                     // Reset the tray menu to "Start" so it doesn't keep showing
@@ -499,6 +557,8 @@ fn listen_events(
                 let progress = if total > 0 { elapsed_secs as f32 / total as f32 } else { 0.0 };
                 tray::update_icon(&tray, &rt, true, progress);
                 tray::update_menu_items(&tray, false, true);
+                let reminder_settings = settings.lock().unwrap().clone();
+                crate::reminder::on_timer_paused(&app, &reminder_settings);
             }
 
             TimerEvent::Resumed { elapsed_secs } => {
@@ -508,6 +568,8 @@ fn listen_events(
                     s.is_running = true;
                     s.is_paused = false;
                 }
+                let is_work = sequence.lock().unwrap().current_round == RoundType::Work;
+                crate::reminder::on_timer_resumed(&app, is_work);
                 let _ = app.emit("timer:resumed", serde_json::json!({ "elapsed_secs": elapsed_secs }));
                 if let Some(ws) = app.try_state::<Arc<WsState>>() {
                     websocket::broadcast_resumed(&ws, elapsed_secs);

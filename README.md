@@ -27,6 +27,7 @@ Built with [Tauri 2](https://tauri.app), [Rust](https://www.rust-lang.org), and 
 ## Features
 
 - **Configurable timer** — customise work duration, break durations, and the number of rounds per long break
+- **Required Top1 task** — on desktop and Android, confirm a nonblank task before each new focus. The last confirmed task is prefilled locally on each device, including starts from strong reminders. Cancelling leaves the timer and reminder unchanged; paused focus resumes and breaks do not require another task.
 - **Statistics** — daily, weekly, and all-time session history with charts and a 52-week heatmap
 - **38 bundled themes** — including Dracula, Nord, Tokyo Night, Catppuccin, Gruvbox, Rose Piné, and more; auto-switches with your OS light/dark preference
 - **Custom themes** — drop a JSON file into the themes folder; applied instantly without a restart
@@ -41,6 +42,10 @@ Built with [Tauri 2](https://tauri.app), [Rust](https://www.rust-lang.org), and 
 - **Always on top** — optionally keep the timer above other windows
 - **WebSocket server** — opt-in local server for stream overlays and external integrations
 - **Diagnostic logging** — rotating log file with a one-click shortcut to the log folder
+
+## Pause reminders
+
+Paused work and break timers receive strong reminders after the configured reminder interval, respecting quiet hours and temporary snooze. In timer/reminder settings, **Start a new focus from pause reminders** is enabled by default on both desktop and Android: confirming Top1 starts a fresh focus from zero. Turn it off to resume the current timer with its progress intact and without another Top1 prompt. Regular Play/resume controls always resume the current timer.
 
 ## Statistics
 

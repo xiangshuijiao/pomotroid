@@ -437,7 +437,7 @@ class FloatingBallService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
             else -> if (snap.roundType == RoundType.WORK) "开始专注" else "开始休息"
         }
         items += toggleLabel to {
-            if (snap.isRunning) app.timerEngine.pause() else app.timerEngine.start()
+            app.timerEngine.toggle()
         }
 
         // 跳过当前阶段

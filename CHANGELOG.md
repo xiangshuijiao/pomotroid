@@ -2,12 +2,18 @@
 
 ### Reliability
 
+- Restart periodic strong reminders when work or break timers are paused, respecting the reminder interval and quiet/snooze settings. Resume cancels pause-only reminders while retaining work-completion reminders during breaks.
 - Move floating-window synchronization out of Windows native event handlers and serialize window creation to avoid WebView2 deadlocks and duplicate windows.
 - Read the in-memory close-to-tray policy instead of treating a database read failure as permission to exit; re-read floating settings after queued workers acquire the synchronization lock.
 - Release the reminder mutex before querying window state; run reminder IPC handlers off the UI thread.
 - Run snooze writes off the UI thread, report cache-update failures, and log repeated popup/dismiss transitions for delay-related termination investigations.
 - Process Android reminder and boot broadcasts asynchronously with a bounded settings-read timeout, retaining the broadcast until processing finishes.
 - Log main-window destruction, application exit requests and panic backtraces. These diagnostics distinguish normal shutdown from an abrupt termination; the December 4 termination has not yet been attributed to a specific cause.
+
+### Features
+
+- Add the same `reminder_paused_start_new_work` setting on desktop and Android, enabled by default. Pause-reminder starts confirm Top1 and start a fresh focus from zero; disabling the setting resumes the current timer without another Top1 prompt.
+- Require confirmation of a non-blank Top1 task before every new focus on desktop and Android. Prefill the last confirmed task from local persistent storage. Timer, floating-ball, tray/shortcut, automatic-work and strong-reminder start paths are gated centrally; cancellation leaves the timer and reminder unchanged. Regular pause/resume and break starts do not prompt.
 
 ## [v1.7.1] - 2026-05-11
 

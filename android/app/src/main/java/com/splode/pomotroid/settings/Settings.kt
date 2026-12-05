@@ -77,6 +77,7 @@ data class Settings(
     val autoStartBreak: Boolean = true,
     /** 下一个番茄永远需要手动开始，此开关仅用于显式声明该约束。 */
     val requireManualWork: Boolean = true,
+    val focusTop1: String = "",
     val shortBreaksEnabled: Boolean = true,
     val longBreaksEnabled: Boolean = true,
     /** 表盘样式：true = 倒计时（弧从满到空），false = 正计时（弧从空到满）。 */
@@ -86,6 +87,7 @@ data class Settings(
     val reminderIntervalMins: Int = 10,
     val reminderFullscreen: Boolean = true,
     val reminderInitialStrong: Boolean = true,
+    val reminderPausedStartNewWork: Boolean = true,
     val reminderAutoDismiss: Boolean = false,
     val reminderAutoDismissSecs: Int = 15,
     val reminderVibrate: Boolean = true,
@@ -132,6 +134,7 @@ class SettingsStore(private val context: Context) {
             workRounds = p[K.workRounds] ?: 4,
             autoStartBreak = p[K.autoStartBreak] ?: true,
             requireManualWork = p[K.requireManualWork] ?: true,
+            focusTop1 = p[K.focusTop1] ?: "",
             shortBreaksEnabled = p[K.shortBreaksEnabled] ?: true,
             longBreaksEnabled = p[K.longBreaksEnabled] ?: true,
             dialCountdown = p[K.dialCountdown] ?: true,
@@ -139,6 +142,7 @@ class SettingsStore(private val context: Context) {
             reminderIntervalMins = p[K.reminderIntervalMins] ?: 10,
             reminderFullscreen = p[K.reminderFullscreen] ?: true,
             reminderInitialStrong = p[K.reminderInitialStrong] ?: true,
+            reminderPausedStartNewWork = p[K.reminderPausedStartNewWork] ?: true,
             reminderAutoDismiss = p[K.reminderAutoDismiss] ?: false,
             reminderAutoDismissSecs = p[K.reminderAutoDismissSecs] ?: 15,
             reminderVibrate = p[K.reminderVibrate] ?: true,
@@ -186,6 +190,7 @@ class SettingsStore(private val context: Context) {
         val workRounds = intPreferencesKey("work_rounds")
         val autoStartBreak = booleanPreferencesKey("auto_start_break")
         val requireManualWork = booleanPreferencesKey("require_manual_work")
+        val focusTop1 = stringPreferencesKey("focus_top1")
         val shortBreaksEnabled = booleanPreferencesKey("short_breaks_enabled")
         val longBreaksEnabled = booleanPreferencesKey("long_breaks_enabled")
         val dialCountdown = booleanPreferencesKey("dial_countdown")
@@ -193,6 +198,7 @@ class SettingsStore(private val context: Context) {
         val reminderIntervalMins = intPreferencesKey("reminder_interval_mins")
         val reminderFullscreen = booleanPreferencesKey("reminder_fullscreen")
         val reminderInitialStrong = booleanPreferencesKey("reminder_initial_strong")
+        val reminderPausedStartNewWork = booleanPreferencesKey("reminder_paused_start_new_work")
         val reminderAutoDismiss = booleanPreferencesKey("reminder_auto_dismiss")
         val reminderAutoDismissSecs = intPreferencesKey("reminder_auto_dismiss_secs")
         val reminderVibrate = booleanPreferencesKey("reminder_vibrate")

@@ -65,6 +65,7 @@ export interface Settings {
   reminder_auto_dismiss: boolean;
   reminder_auto_dismiss_secs: number;
   reminder_require_manual_work: boolean;
+  reminder_paused_start_new_work: boolean;
   // --- 悬浮球 ---
   floating_ball_enabled: boolean;
   floating_ball_opacity: number;

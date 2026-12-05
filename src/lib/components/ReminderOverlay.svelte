@@ -14,6 +14,8 @@
     quietSnooze,
   } from '$lib/ipc';
   import type { ReminderPayload } from '$lib/types';
+  import { timerState } from '$lib/stores/timer';
+  import { settings } from '$lib/stores/settings';
   import * as m from '$paraglide/messages.js';
 
   /** 临时静默可选时长（小时），最长 24 小时。 */
@@ -124,7 +126,6 @@
   });
 
   async function handleStart() {
-    hide();
     await reminderStartNextWork();
   }
 
@@ -139,10 +140,10 @@
     <div class="reminder-card">
       <div class="reminder-emoji">🍅</div>
       <h1 class="reminder-title">
-        {payload.idle ? m.reminder_title_idle() : m.reminder_title()}
+        {$timerState.is_paused ? m.reminder_paused_title() : payload.idle ? m.reminder_title_idle() : m.reminder_title()}
       </h1>
       <p class="reminder-subtitle">
-        {payload.idle ? m.reminder_subtitle_idle() : m.reminder_subtitle()}
+        {$timerState.is_paused ? m.reminder_paused_hint() : payload.idle ? m.reminder_subtitle_idle() : m.reminder_subtitle()}
       </p>
 
       <div class="reminder-stats">
@@ -163,7 +164,11 @@
       </div>
 
       <div class="reminder-actions">
-        <button class="reminder-primary" onclick={handleStart}>{m.reminder_start_next()}</button>
+        <button class="reminder-primary" onclick={handleStart}>
+          {$timerState.is_paused && !$settings.reminder_paused_start_new_work
+            ? m.reminder_resume_current()
+            : m.reminder_start_next()}
+        </button>
         <button class="reminder-secondary" onclick={handleDismiss}>
           {m.reminder_later({ mins: Math.round(payload.interval_secs / 60) })}
         </button>

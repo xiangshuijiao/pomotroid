@@ -2,6 +2,7 @@ pub mod audio;
 pub mod commands;
 pub mod db;
 pub mod floating;
+pub mod focus;
 pub mod notifications;
 pub mod reminder;
 pub mod settings;
@@ -176,6 +177,10 @@ pub fn run() {
                 settings::seed_defaults(&conn).expect("failed to seed default settings");
             }
             app.manage(db.clone());
+            app.manage({
+                let conn = db.lock().unwrap();
+                focus::FocusTaskState::load(&conn)?
+            });
 
             // --- Tray state (always created; icon populated only when min_to_tray is on) ---
             let tray_state = tray::TrayState::new();
@@ -553,6 +558,9 @@ pub fn run() {
             timer_restart_round,
             timer_skip,
             timer_get_state,
+            focus::focus_task_get,
+            focus::focus_task_confirm,
+            focus::focus_task_cancel,
             // Settings
             settings_get,
             settings_set,

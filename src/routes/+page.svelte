@@ -4,6 +4,7 @@
   import Titlebar from '$lib/components/Titlebar.svelte';
   import Timer from '$lib/components/Timer.svelte';
   import ReminderOverlay from '$lib/components/ReminderOverlay.svelte';
+  import FocusTaskDialog from '$lib/components/FocusTaskDialog.svelte';
   import { getSettings, getThemes, onSettingsChanged, onThemesChanged, onNavigate } from '$lib/ipc';
   import { openStatsWindow, openSettingsWindow } from '$lib/utils/windows';
   import { settings } from '$lib/stores/settings';
@@ -192,6 +193,7 @@
     <Timer {isCompact} {uiScale} />
   </main>
   <ReminderOverlay />
+  <FocusTaskDialog />
 </div>
 
 <style>

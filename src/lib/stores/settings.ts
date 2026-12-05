@@ -50,6 +50,7 @@ const defaults: Settings = {
   reminder_auto_dismiss: false,
   reminder_auto_dismiss_secs: 15,
   reminder_require_manual_work: true,
+  reminder_paused_start_new_work: true,
   floating_ball_enabled: false,
   floating_ball_opacity: 90,
   floating_ball_size: 120,

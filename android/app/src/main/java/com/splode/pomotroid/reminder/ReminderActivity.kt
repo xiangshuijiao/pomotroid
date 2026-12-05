@@ -13,6 +13,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.lifecycle.lifecycleScope
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +51,15 @@ class ReminderActivity : ComponentActivity() {
         workEndedAt = intent.getLongExtra(ReminderScheduler.EXTRA_WORK_ENDED_AT, System.currentTimeMillis())
         idle = intent.getBooleanExtra(ReminderScheduler.EXTRA_IDLE, false)
         val vibrate = intent.getBooleanExtra("vibrate", true)
+        val app = applicationContext as PomotroidApp
+        lifecycleScope.launch {
+            app.timerEngine.state.collect { state ->
+                if (state.isRunning && state.roundType == com.splode.pomotroid.timer.RoundType.WORK) {
+                    sendToBackground()
+                    finish()
+                }
+            }
+        }
 
         if (strong) {
             showOverLockScreen()
@@ -57,6 +67,8 @@ class ReminderActivity : ComponentActivity() {
         }
 
         setContent {
+            val timerState by app.timerEngine.state.collectAsState()
+            val settings by app.settingsStore.flow.collectAsState(initial = com.splode.pomotroid.settings.Settings())
             PomotroidTheme {
                 ReminderScreen(
                     strong = strong,
@@ -64,13 +76,16 @@ class ReminderActivity : ComponentActivity() {
                     intervalMins = intervalMins,
                     autoDismissSecs = autoDismissSecs,
                     idle = idle,
+                    resumeCurrent = timerState.isPaused && !settings.reminderPausedStartNewWork,
+                    paused = timerState.isPaused,
                     onStartNextWork = {
-                        val app = applicationContext as? PomotroidApp
-                        app?.timerEngine?.forceStartWork()
-                        ReminderScheduler.cancel(this)
-                        // 点完就开始专注：把 App 的所有界面收起，只留悬浮球
-                        sendToBackground()
-                        finish()
+                        val wasPaused = app.timerEngine.state.value.isPaused
+                        app.timerEngine.forceStartWork()
+                        val current = app.timerEngine.state.value
+                        if (wasPaused && current.isRunning && current.roundType != com.splode.pomotroid.timer.RoundType.WORK) {
+                            sendToBackground()
+                            finish()
+                        }
                     },
                     onDismiss = {
                         // 「稍后」= 先不管这场番茄，也要躲开界面去干活

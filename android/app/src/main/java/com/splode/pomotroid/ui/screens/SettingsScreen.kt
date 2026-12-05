@@ -151,6 +151,12 @@ fun SettingsScreen(
                     onChange = { onBool("reminder_fullscreen", it) },
                 )
                 ToggleRow(
+                    label = "暂停提醒中开始新番茄",
+                    description = "默认开启：确认 Top1 后从零开始；关闭则继续当前计时，不重复填写 Top1",
+                    checked = settings.reminderPausedStartNewWork,
+                    onChange = { onBool("reminder_paused_start_new_work", it) },
+                )
+                ToggleRow(
                     label = "震动",
                     checked = settings.reminderVibrate,
                     onChange = { onBool("reminder_vibrate", it) },

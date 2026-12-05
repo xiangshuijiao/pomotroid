@@ -66,6 +66,7 @@ struct ActiveReminder {
     visible: bool,
     /// true：启动时的「督促开始工作」提醒（没有番茄刚结束）。
     idle: bool,
+    paused: bool,
 }
 
 pub struct ReminderState {
@@ -76,6 +77,32 @@ struct Inner {
     /// 每次开始/结束提醒都自增，用于让旧的定时线程失效
     generation: u64,
     active: Option<ActiveReminder>,
+}
+
+impl Inner {
+    fn start_waiting(&mut self, paused: bool) -> Option<u64> {
+        if self.active.is_some() {
+            return None;
+        }
+        self.generation += 1;
+        self.active = Some(ActiveReminder {
+            work_ended_at: Instant::now(),
+            popup_count: 0,
+            saved_window: None,
+            visible: false,
+            idle: true,
+            paused,
+        });
+        Some(self.generation)
+    }
+
+    fn take_for_resume(&mut self, is_work: bool) -> Option<ActiveReminder> {
+        if !self.active.as_ref().is_some_and(|active| is_work || active.paused) {
+            return None;
+        }
+        self.generation += 1;
+        self.active.take()
+    }
 }
 
 impl ReminderState {
@@ -231,6 +258,7 @@ pub fn on_work_completed(app: &AppHandle, settings: &Settings) {
                 saved_window: None,
                 visible: false,
                 idle: false,
+                paused: false,
             });
             generation
         };
@@ -254,6 +282,7 @@ pub fn on_work_completed(app: &AppHandle, settings: &Settings) {
             saved_window: saved,
             visible: true,
             idle: false,
+            paused: false,
         };
         let payload = build_payload(&active, settings, settings.reminder_initial_strong);
         inner.active = Some(active);
@@ -278,6 +307,14 @@ pub fn on_work_completed(app: &AppHandle, settings: &Settings) {
 /// - 静默时段内循环照常运行但每轮都跳过弹窗，静默一结束就自动恢复提醒
 ///   （与番茄结束后的行为一致，用户不需要重启软件）。
 pub fn start_idle_loop(app: &AppHandle, settings: &Settings) {
+    start_waiting_loop(app, settings, false);
+}
+
+pub fn on_timer_paused(app: &AppHandle, settings: &Settings) {
+    start_waiting_loop(app, settings, true);
+}
+
+fn start_waiting_loop(app: &AppHandle, settings: &Settings, paused: bool) {
     if !settings.reminder_enabled {
         return;
     }
@@ -285,26 +322,22 @@ pub fn start_idle_loop(app: &AppHandle, settings: &Settings) {
         return;
     };
 
-    let generation = {
-        let mut inner = state.inner.lock().unwrap();
-        // 已经在提醒窗口期（番茄刚结束）就不要重复启动
-        if inner.active.is_some() {
-            return;
-        }
-        inner.generation += 1;
-        let generation = inner.generation;
-        inner.active = Some(ActiveReminder {
-            work_ended_at: Instant::now(),
-            // 启动时还没弹过，第一次定时弹窗算第 1 次
-            popup_count: 0,
-            saved_window: None,
-            visible: false,
-            idle: true,
-        });
-        generation
+    let Some(generation) = state.inner.lock().unwrap().start_waiting(paused) else {
+        return;
     };
-    log::info!("[reminder] 启动空闲督促循环（首次提醒在 {} 分钟后）", settings.reminder_interval_mins);
+    log::info!("[reminder] waiting loop paused={paused}; first reminder in {} minutes", settings.reminder_interval_mins);
     schedule_next_popup(app.clone(), generation);
+}
+
+pub fn on_timer_resumed(app: &AppHandle, is_work: bool) {
+    let Some(state) = app.try_state::<ReminderState>() else {
+        return;
+    };
+    let active = state.inner.lock().unwrap().take_for_resume(is_work);
+    if let Some(active) = active {
+        log::info!("[reminder] resumed timer; ending pause/work reminder loop");
+        finish_reminder(app, active.saved_window);
+    }
 }
 
 /// 计时开始后结束提醒窗口期（用户已经在干活了，不需要再督促）。
@@ -323,20 +356,25 @@ pub fn on_work_started(app: &AppHandle) {
 /// 设置变更后重新评估空闲督促循环。
 ///
 /// - 关掉强提醒 → 结束循环；
-/// - 计时中 → 不需要督促；
+/// - 工作计时中 → 不需要督促；休息计时中保留番茄结束后的提醒；
 /// - 空闲且未在提醒窗口期 → 启动循环。
 pub fn refresh_idle_loop(app: &AppHandle, settings: &Settings) {
     if !settings.reminder_enabled {
         on_work_started(app);
         return;
     }
-    let running = app
+    let timer = app
         .try_state::<crate::timer::TimerController>()
-        .map(|t| t.get_snapshot().is_running)
-        .unwrap_or(false);
-    if running {
-        on_work_started(app);
-        return;
+        .map(|t| t.get_snapshot());
+    if let Some(timer) = timer {
+        if timer.is_running {
+            on_timer_resumed(app, timer.round_type == "work");
+            return;
+        }
+        if timer.is_paused {
+            on_timer_paused(app, settings);
+            return;
+        }
     }
     start_idle_loop(app, settings);
 }
@@ -480,15 +518,67 @@ pub fn end(app: &AppHandle) {
         inner.generation += 1;
         inner.active.take().and_then(|a| a.saved_window)
     };
+    finish_reminder(app, saved);
+}
+
+fn finish_reminder(app: &AppHandle, saved: Option<SavedWindow>) {
     restore_window(app, saved);
     let _ = app.emit("reminder:hide", ());
     // 已经点「开始下一个番茄」了，界面全部收起让用户立刻进入状态
     hide_all_gui(app);
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inner() -> Inner {
+        Inner { generation: 0, active: None }
+    }
+
+    #[test]
+    fn pause_starts_waiting_loop_without_resetting_an_existing_deadline() {
+        let mut state = inner();
+        let generation = state.start_waiting(true).unwrap();
+        let started = state.active.as_ref().unwrap().work_ended_at;
+        assert!(state.active.as_ref().unwrap().paused);
+        assert!(!state.active.as_ref().unwrap().visible);
+        assert!(state.start_waiting(true).is_none());
+        assert_eq!(state.generation, generation);
+        assert_eq!(state.active.as_ref().unwrap().work_ended_at, started);
+    }
+
+    #[test]
+    fn resuming_either_round_invalidates_pause_reminders_and_allows_next_pause() {
+        for is_work in [false, true] {
+            let mut state = inner();
+            let generation = state.start_waiting(true).unwrap();
+            assert!(state.take_for_resume(is_work).is_some());
+            assert!(state.active.is_none());
+            assert!(state.generation > generation);
+            assert!(state.start_waiting(true).is_some());
+        }
+    }
+
+    #[test]
+    fn break_resume_keeps_work_completion_reminder_and_original_deadline() {
+        let mut state = inner();
+        state.start_waiting(false);
+        let active = state.active.as_mut().unwrap();
+        active.idle = false;
+        active.popup_count = 1;
+        let started = active.work_ended_at;
+        let generation = state.generation;
+        assert!(state.start_waiting(true).is_none());
+        assert!(state.take_for_resume(false).is_none());
+        assert_eq!(state.generation, generation);
+        assert_eq!(state.active.as_ref().unwrap().work_ended_at, started);
+        assert!(state.take_for_resume(true).is_some());
+    }
+}
+
 /// 用户从提醒里直接开始下一个番茄：结束提醒窗口期并立即开始工作段。
 pub fn start_next_work(app: &AppHandle) {
-    end(app);
     if let Some(timer) = app.try_state::<crate::timer::TimerController>() {
         timer.force_start_work();
     }

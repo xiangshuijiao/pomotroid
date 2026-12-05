@@ -154,6 +154,8 @@ pub struct Settings {
     pub reminder_auto_dismiss_secs: u32,
     /// 下一个番茄必须手动开始（覆盖 auto_start_work）。
     pub reminder_require_manual_work: bool,
+    #[serde(default = "default_true")]
+    pub reminder_paused_start_new_work: bool,
     /// 静默时段（多段，每段可独立指定生效日）。
     pub quiet_windows: Vec<QuietWindow>,
     /// 临时跳过提醒的截止时间（Unix 秒）。0 表示未启用。
@@ -235,6 +237,7 @@ impl Default for Settings {
             reminder_auto_dismiss: false,
             reminder_auto_dismiss_secs: 15,
             reminder_require_manual_work: true,
+            reminder_paused_start_new_work: true,
             quiet_windows: Vec::new(),
             quiet_snooze_until: 0,
             floating_ball_enabled: false,
@@ -404,6 +407,11 @@ pub fn load(conn: &Connection) -> Result<Settings> {
             "reminder_require_manual_work",
             d.reminder_require_manual_work,
         ),
+        reminder_paused_start_new_work: parse_bool(
+            &map,
+            "reminder_paused_start_new_work",
+            d.reminder_paused_start_new_work,
+        ),
         quiet_windows: parse_quiet_windows(&map),
         quiet_snooze_until: map
             .get("quiet_snooze_until")
@@ -488,6 +496,19 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         migrations::run(&conn).unwrap();
         conn
+    }
+
+    #[test]
+    fn pause_reminder_start_mode_loads_old_defaults_and_persists_both_choices() {
+        let conn = setup();
+        conn.execute("DELETE FROM settings WHERE key = 'reminder_paused_start_new_work'", []).unwrap();
+        assert!(load(&conn).unwrap().reminder_paused_start_new_work);
+        for (value, expected) in [("false", false), ("true", true)] {
+            save_setting(&conn, "reminder_paused_start_new_work", value).unwrap();
+            let settings = load(&conn).unwrap();
+            assert_eq!(settings.reminder_paused_start_new_work, expected);
+            assert_eq!(serde_json::to_value(settings).unwrap()["reminder_paused_start_new_work"], expected);
+        }
     }
 
     #[test]

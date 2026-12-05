@@ -470,6 +470,14 @@
       toggle('reminder_require_manual_work', $settings.reminder_require_manual_work)}
   />
 
+  <SettingsToggle
+    label={m.reminder_paused_start_new_label()}
+    description={m.reminder_paused_start_new_desc()}
+    checked={$settings.reminder_paused_start_new_work}
+    onclick={() =>
+      toggle('reminder_paused_start_new_work', $settings.reminder_paused_start_new_work)}
+  />
+
   <!-- 静默时段 -->
   <div class="group-title">静默时段</div>
   <div class="quiet-wrap">

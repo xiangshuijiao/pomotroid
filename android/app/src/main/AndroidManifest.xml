@@ -42,6 +42,15 @@
 
         <!-- 番茄结束强提醒：全屏 Activity，可在锁屏上显示并点亮屏幕 -->
         <activity
+            android:name=".timer.FocusTaskActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:excludeFromRecents="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@style/Theme.Pomotroid" />
+
+        <activity
             android:name=".reminder.ReminderActivity"
             android:exported="false"
             android:launchMode="singleInstance"

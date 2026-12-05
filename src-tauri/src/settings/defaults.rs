@@ -47,6 +47,8 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("reminder_auto_dismiss", "false"),
     ("reminder_auto_dismiss_secs", "15"),
     ("reminder_require_manual_work", "true"),
+    ("reminder_paused_start_new_work", "true"),
+    ("focus_top1", ""),
     // 悬浮球
     ("floating_ball_enabled", "false"),
     ("floating_ball_opacity", "90"),

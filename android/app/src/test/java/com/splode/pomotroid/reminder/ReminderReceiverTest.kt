@@ -64,6 +64,51 @@ class ReminderReceiverTest {
     }
 
     @Test
+    fun pausedWorkAlarmShowsStrongReminderRepeatsAndStopsAfterResume() {
+        runBlocking {
+            app.settingsStore.setLong("quiet_snooze_until", 0)
+            app.settingsStore.setInt("reminder_interval_mins", 1)
+        }
+        app.timerEngine.start()
+        runBlocking { app.timerEngine.confirmFocusTask("Task") }
+        app.timerEngine.pause()
+        val first = shadowOf(shadowOf(alarms).scheduledAlarms.single().operation).savedIntent
+        while (shadowOf(app).nextStartedActivity != null) { }
+        val receiver = ReminderReceiver()
+        val pending = attachPendingResult(receiver)
+        receiver.onReceive(app, first)
+        awaitBroadcast(pending)
+        val popup = requireNotNull(shadowOf(app).nextStartedActivity)
+        assertEquals(ReminderActivity::class.java.name, popup.component?.className)
+        assertTrue(popup.getBooleanExtra(ReminderScheduler.EXTRA_STRONG, false))
+        assertTrue(popup.getBooleanExtra(ReminderScheduler.EXTRA_IDLE, false))
+        assertEquals(1, shadowOf(alarms).scheduledAlarms.size)
+        app.timerEngine.resume()
+        assertFalse(ReminderScheduler.isActive(app))
+        assertTrue(shadowOf(alarms).scheduledAlarms.isEmpty())
+    }
+
+    @Test
+    fun pausedWorkSnoozeSuppressesPopupAndKeepsPauseAlarmForAfterQuietPeriod() {
+        app.timerEngine.start()
+        runBlocking { app.timerEngine.confirmFocusTask("Task") }
+        app.timerEngine.pause()
+        val first = shadowOf(shadowOf(alarms).scheduledAlarms.single().operation).savedIntent
+        while (shadowOf(app).nextStartedActivity != null) { }
+        val until = System.currentTimeMillis() / 1000 + 3600
+        runBlocking { app.settingsStore.setLong("quiet_snooze_until", until) }
+        val receiver = ReminderReceiver()
+        val pending = attachPendingResult(receiver)
+        receiver.onReceive(app, first)
+        awaitBroadcast(pending)
+        assertEquals(null, shadowOf(app).nextStartedActivity)
+        assertTrue(ReminderScheduler.isActive(app))
+        val alarm = shadowOf(alarms).scheduledAlarms.single()
+        assertTrue(alarm.triggerAtTime > until * 1000)
+        assertTrue(shadowOf(alarm.operation).savedIntent.getBooleanExtra(ReminderScheduler.EXTRA_IDLE, false))
+    }
+
+    @Test
     fun bootRestoresAlarmWhenActiveStateSurvivesReboot() {
         ReminderScheduler.startIdleLoop(app, Settings())
         alarms.cancel(requireNotNull(shadowOf(alarms).scheduledAlarms.single().operation))

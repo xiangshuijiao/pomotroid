@@ -268,6 +268,7 @@ pub fn settings_reset_defaults(
         settings::load(&conn).map_err(|e| e.to_string())?
     };
 
+    crate::focus::reset_task(&app)?;
     timer.apply_settings(new_settings.clone());
     if let Some(state) = app.try_state::<crate::settings::SettingsState>() {
         *state.lock().unwrap() = new_settings.clone();
