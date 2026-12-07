@@ -8,7 +8,8 @@
 - Release the reminder mutex before querying window state; run reminder IPC handlers off the UI thread.
 - Run snooze writes off the UI thread, report cache-update failures, and log repeated popup/dismiss transitions for delay-related termination investigations.
 - Process Android reminder and boot broadcasts asynchronously with a bounded settings-read timeout, retaining the broadcast until processing finishes.
-- Log main-window destruction, application exit requests and panic backtraces. These diagnostics distinguish normal shutdown from an abrupt termination; the December 4 termination has not yet been attributed to a specific cause.
+- Log main-window destruction, application exit requests and panic backtraces. These diagnostics distinguish normal shutdown from an abrupt termination.
+- Fix silent desktop terminations: when launched by a terminal, IDE or automation tool (or inside a kill-on-close Windows job), Pomotroid was killed together with its launcher's process tree, leaving no exit log, panic or WER report (the December 4 and December 6 incidents). Release builds now relaunch themselves outside the launcher's job/process tree, log the parent process and job status at startup, and report when the previous run did not exit cleanly.
 
 ### Features
 

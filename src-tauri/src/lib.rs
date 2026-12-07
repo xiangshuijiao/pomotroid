@@ -3,6 +3,7 @@ pub mod commands;
 pub mod db;
 pub mod floating;
 pub mod focus;
+pub mod lifecycle;
 pub mod notifications;
 pub mod reminder;
 pub mod settings;
@@ -165,6 +166,20 @@ pub fn run() {
                         app_data_dir.display()
                     );
                     log::info!("Database opened successfully");
+                    let launch = lifecycle::launch_info();
+                    log::info!(
+                        "[app] pid={} parent={:?} kill_on_close_job={} relaunched={}",
+                        std::process::id(),
+                        launch.parent,
+                        launch.kill_on_close_job,
+                        launch.relaunched
+                    );
+                    if let Some(previous) = lifecycle::begin_run(&app_data_dir) {
+                        log::warn!(
+                            "[app] previous run did not exit cleanly ({previous}); \
+                             it was killed externally, crashed natively, or the system shut down"
+                        );
+                    }
                     d
                 }
                 Err(e) => {
@@ -622,6 +637,7 @@ pub fn run() {
             }
             tauri::RunEvent::Exit => {
                 log::info!("[app] event loop exited");
+                lifecycle::end_run();
                 log::logger().flush();
             }
             _ => {}
