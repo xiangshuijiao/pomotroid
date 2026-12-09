@@ -10,6 +10,7 @@
 - Process Android reminder and boot broadcasts asynchronously with a bounded settings-read timeout, retaining the broadcast until processing finishes.
 - Log main-window destruction, application exit requests and panic backtraces. These diagnostics distinguish normal shutdown from an abrupt termination.
 - Fix silent desktop terminations: when launched by a terminal, IDE or automation tool (or inside a kill-on-close Windows job), Pomotroid was killed together with its launcher's process tree, leaving no exit log, panic or WER report (the December 4 and December 6 incidents). Release builds now relaunch themselves outside the launcher's job/process tree, log the parent process and job status at startup, and report when the previous run did not exit cleanly.
+- Fix the Windows floating ball losing its always-on-top position: the window kept the WS_EX_TOPMOST style but had been pushed beneath normal windows, and `set_always_on_top(true)` was a no-op because tao only calls `SetWindowPos` when its cached flag changes. The ball's real Z-order is now checked on sync, after context-menu actions and every 2 seconds; when the topmost style was cleared or a normal window is above it, the ball is re-pinned with `SetWindowPos(HWND_TOPMOST)` and the offending window is logged.
 
 ### Features
 

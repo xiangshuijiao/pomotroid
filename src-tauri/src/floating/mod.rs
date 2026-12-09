@@ -10,6 +10,9 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::settings::Settings;
 
+mod topmost;
+pub use topmost::{repair as repair_topmost, spawn_watchdog as spawn_topmost_watchdog};
+
 pub const LABEL: &str = "floating";
 
 static SYNC_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -84,9 +87,9 @@ pub fn handle_menu_event(app: &AppHandle, id: &str) {
     log::debug!("[floating] menu event: {id}");
     if let Some(win) = app.get_webview_window(LABEL) {
         let _ = win.emit("floating:menu", action);
-        // 菜单弹出会让悬浮球短暂失去焦点，重新置顶以免被其他窗口盖住
-        let _ = win.set_always_on_top(true);
     }
+    // 菜单弹出会让悬浮球短暂失去焦点，确认仍在置顶层，以免被其他窗口盖住
+    topmost::repair(app, "menu");
 }
 
 /// 悬浮球窗口尺寸（逻辑像素）。前端按此尺寸绘制，避免缩放错位。
@@ -167,6 +170,10 @@ pub fn sync(app: &AppHandle, settings: &Settings, main_in_background: bool) {
 
         if should_show(&settings.floating_ball_show_mode, main_in_background) {
             let _ = win.show();
+            if settings.floating_ball_always_on_top {
+                // tao 缓存了置顶标志，被挤出置顶层后 set_always_on_top 是空操作
+                topmost::repair_window(&win, "sync");
+            }
         } else {
             let _ = win.hide();
         }

@@ -560,6 +560,7 @@ pub fn run() {
             if initial_settings.floating_ball_enabled {
                 crate::floating::sync(app.handle(), &initial_settings, false);
             }
+            crate::floating::spawn_topmost_watchdog(app.handle());
 
             Ok(())
         })
