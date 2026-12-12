@@ -135,8 +135,13 @@
     /** Set when the user asks to start the next focus round right away. */
     let forceWork = false;
     let lastTask = '';
+    let lastIssue = '';
+    let activeTask = '';
+    let activeIssue = '';
+    let tempoConfig = { enabled: false, require_success: false, account_id: '', jira_url: '', jira_email: '', token: '', jira_token: '' };
     let pendingTask = null;
-    const taskSnapshot = () => ({ required: pendingTask !== null, task: lastTask });
+    const taskSnapshot = () => ({ required: pendingTask !== null, task: lastTask, issue: lastIssue,
+      active_task: activeTask, active_issue: activeIssue });
     function requestTask(forced) {
       if (pendingTask === null) pendingTask = forced;
       emit('focus:task-required', taskSnapshot());
@@ -347,10 +352,20 @@
           return null;
         case 'focus_task_confirm': {
           const task = args.task.trim();
+          const issue = args.issue.trim().toUpperCase();
           if (!task) throw new Error('Top1 task is required');
+          if (!/^(?:[A-Z][A-Z0-9_]*-\d+|[1-9]\d*)$/.test(issue)) throw new Error('Jira issue is required');
           if (pendingTask === null) throw new Error('No focus start is pending');
           lastTask = task;
+          lastIssue = issue;
+          // Preview never contacts Jira/Tempo or persists credentials.
+          const enabled = tempoConfig.enabled || tempoConfig.require_success;
+          const warning = enabled && (!tempoConfig.token || !tempoConfig.jira_email || !tempoConfig.jira_token || !tempoConfig.jira_url)
+            ? 'Preview: configure Tempo Token and Jira credentials for automatic account lookup' : null;
+          if (warning && tempoConfig.require_success) throw new Error(warning);
           const forced = pendingTask;
+          activeTask = task;
+          activeIssue = issue;
           cancelTask();
           endReminder();
           if (forced && timer.round_type !== 'work') {
@@ -363,8 +378,19 @@
             timer.is_paused = false;
             emit('timer:resumed', { elapsed_secs: Math.floor(timer.elapsed_secs) });
           }
-          return null;
+          return { warning, worklog_id: enabled && !warning ? 1 : null };
         }
+
+        case 'tempo_get_config':
+          return { enabled: tempoConfig.enabled, require_success: tempoConfig.require_success,
+            account_id: tempoConfig.account_id, jira_url: tempoConfig.jira_url, jira_email: tempoConfig.jira_email,
+            has_token: !!tempoConfig.token, has_jira_token: !!tempoConfig.jira_token, pending_submission: false };
+        case 'tempo_set_config':
+          tempoConfig = { ...args.config, token: args.config.token || tempoConfig.token,
+            jira_token: args.config.jira_token || tempoConfig.jira_token };
+          return null;
+        case 'tempo_clear_submission':
+          return null;
 
         case 'timer_toggle':
           if (timer.is_running) {

@@ -55,6 +55,7 @@ struct TimerShared {
     is_paused: bool,
     /// 用户从强提醒里要求「立刻开始下一个番茄」；跨过休息段后仍要生效�?
     force_work: bool,
+    focus_started_at: Option<u64>,
 }
 
 // ---------------------------------------------------------------------------
@@ -95,6 +96,7 @@ impl TimerController {
             is_running: false,
             is_paused: false,
             force_work: false,
+            focus_started_at: None,
         }));
 
         // Clone handles for the event-listener thread.
@@ -235,12 +237,16 @@ impl TimerController {
         crate::focus::request(&self.app, true);
     }
 
-    pub(crate) fn start_confirmed_work(&self, force_work: bool) -> Result<(), String> {
+    pub(crate) fn start_confirmed_work(&self, force_work: bool, started_at: u64) -> Result<(), String> {
+        let elapsed_secs = crate::tempo::now()?.saturating_sub(started_at).min(u32::MAX as u64) as u32;
+        if elapsed_secs >= self.settings.lock().unwrap().time_work_secs {
+            return Err("Confirmed start is older than the focus duration; cancel and verify Tempo before starting again".into());
+        }
         if !force_work {
             let seq = self.sequence.lock().unwrap();
             let shared = self.shared.lock().unwrap();
             if seq.current_round == RoundType::Work && !shared.is_running && !shared.is_paused {
-                self.engine.send(TimerCommand::Start);
+                self.engine.send(TimerCommand::StartFrom { elapsed_secs });
             } else {
                 log::warn!("[focus] timer changed before confirmed start");
                 return Err("Timer changed before task confirmation".into());
@@ -253,7 +259,11 @@ impl TimerController {
         };
         if !is_work {
             log::info!("[timer] force start work: skipping current break");
-            self.shared.lock().unwrap().force_work = true;
+            {
+                let mut shared = self.shared.lock().unwrap();
+                shared.force_work = true;
+                shared.focus_started_at = Some(started_at);
+            }
             self.engine.send(TimerCommand::Skip);
             return Ok(());
         }
@@ -262,7 +272,7 @@ impl TimerController {
         if shared.is_paused || shared.is_running {
             self.engine.send(TimerCommand::Reset);
         }
-        self.engine.send(TimerCommand::Start);
+        self.engine.send(TimerCommand::StartFrom { elapsed_secs });
         Ok(())
     }
 
@@ -517,6 +527,20 @@ fn listen_events(
                     log::debug!("[timer] auto-starting {}", next_round.as_str());
                     if next_round == RoundType::Work && !forced_work {
                         crate::focus::request(&app, false);
+                    } else if forced_work {
+                        let at = shared.lock().unwrap().focus_started_at.take();
+                        let elapsed_secs = match (at, crate::tempo::now()) {
+                            (Some(at), Ok(now)) => now.saturating_sub(at).min(u32::MAX as u64) as u32,
+                            (_, Err(e)) => {
+                                log::error!("[tempo] cannot determine start offset: {e}");
+                                0
+                            }
+                            (None, _) => {
+                                log::error!("[tempo] missing confirmed focus start timestamp");
+                                0
+                            }
+                        };
+                        engine.send(TimerCommand::StartFrom { elapsed_secs });
                     } else {
                         engine.send(TimerCommand::Start);
                     }

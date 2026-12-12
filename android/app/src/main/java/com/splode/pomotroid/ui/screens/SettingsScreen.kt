@@ -257,6 +257,11 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(20.dp))
 
+        CollapsibleSection(title = "Jira / Tempo", subtitle = "个人 Token、固定30分钟工时及严格开始模式") {
+            TempoSettingsSection()
+        }
+        Spacer(Modifier.height(20.dp))
+
         // ---------------- 权限与后台运行（折叠） ----------------
         CollapsibleSection(
             title = "权限与后台运行",
@@ -301,7 +306,7 @@ private fun SectionTitle(text: String) {
 }
 
 @Composable
-private fun Group(content: @Composable () -> Unit) {
+internal fun Group(content: @Composable () -> Unit) {
     val c = themeColors
     Card(
         colors = CardDefaults.cardColors(containerColor = c.foreground.copy(alpha = 0.04f)),
@@ -366,11 +371,12 @@ private fun CollapsibleSection(
 }
 
 @Composable
-private fun ToggleRow(
+internal fun ToggleRow(
     label: String,
     description: String? = null,
     checked: Boolean,
     onChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
 ) {
     val c = themeColors
     Row(
@@ -386,6 +392,7 @@ private fun ToggleRow(
         }
         Switch(
             checked = checked,
+            enabled = enabled,
             onCheckedChange = onChange,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = c.background,
@@ -670,10 +677,12 @@ private fun QuietWindowRow(
 }
 
 @Composable
-private fun TextFieldRow(    label: String,
+internal fun TextFieldRow(    label: String,
     value: String,
     placeholder: String,
     onChange: (String) -> Unit,
+    enabled: Boolean = true,
+    secret: Boolean = false,
 ) {
     val c = themeColors
     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -681,6 +690,9 @@ private fun TextFieldRow(    label: String,
         Spacer(Modifier.height(6.dp))
         BasicTextField(
             value = value,
+            enabled = enabled,
+            visualTransformation = if (secret) androidx.compose.ui.text.input.PasswordVisualTransformation()
+                else androidx.compose.ui.text.input.VisualTransformation.None,
             onValueChange = onChange,
             singleLine = true,
             textStyle = TextStyle(fontSize = 13.sp, color = c.foreground),

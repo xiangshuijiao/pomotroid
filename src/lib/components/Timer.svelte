@@ -12,6 +12,8 @@
     onTimerResumed,
     onRoundChange,
     onTimerReset,
+    getFocusTask,
+    onFocusTaskRequired,
   } from '$lib/ipc';
   import { timerState } from '$lib/stores/timer';
   import { settings } from '$lib/stores/settings';
@@ -32,7 +34,9 @@
 
   let { isCompact = false, uiScale = 1 }: Props = $props();
 
-  let state = $derived($timerState);
+  let snap = $derived($timerState);
+  let activeTask = $state('');
+  let activeIssue = $state('');
 
   function roundColor(rt: string): string {
     if (rt === 'work') return 'var(--color-focus-round)';
@@ -51,6 +55,12 @@
 
     // Async setup: hydrate state and register event listeners.
     (async () => {
+      const updateFocus = (focus: Awaited<ReturnType<typeof getFocusTask>>) => {
+        activeTask = focus.active_task;
+        activeIssue = focus.active_issue;
+      };
+      cleanups.push(await onFocusTaskRequired(updateFocus));
+      updateFocus(await getFocusTask());
       const initial = await getTimerState();
       timerState.set(initial);
 
@@ -117,15 +127,21 @@
   <div class="timer" style="zoom: {uiScale}">
     <!-- Dial + display stacked (display centered over dial) -->
     <div class="dial-stack">
-      <TimerDial snap={state} countdown={$settings.dial_countdown} />
-      <TimerDisplay {state} />
+      <TimerDial {snap} countdown={$settings.dial_countdown} />
+      <TimerDisplay state={snap} />
     </div>
+
+    {#if snap.round_type === 'work' && (snap.is_running || snap.is_paused) && activeTask}
+      <div class="active-task" title={`${activeIssue} · ${activeTask}`} aria-label={m.focus_current_task()}>
+        <strong>{activeIssue}</strong><span>{activeTask}</span>
+      </div>
+    {/if}
 
     {#if !isCompact}
       <!-- Round type label sits below the dial as a normal flex child so it
            does not affect the dial-stack height used to centre TimerDisplay. -->
-      <div class="round-label" style="color: {roundColor(state.round_type)}">
-        {roundLabel(state.round_type)}
+      <div class="round-label" style="color: {roundColor(snap.round_type)}">
+        {roundLabel(snap.round_type)}
       </div>
 
       <div class="controls-wrapper">
@@ -143,11 +159,11 @@
         <button
           class="play-pause"
           onclick={timerToggle}
-          aria-label={state.is_running ? 'Pause' : 'Play'}
+          aria-label={snap.is_running ? 'Pause' : 'Play'}
         >
-          {#key state.is_running}
+          {#key snap.is_running}
             <span class="icon" in:fade={{ duration: 120 }}>
-              {#if state.is_running}
+              {#if snap.is_running}
                 <svg width="24" height="24" viewBox="0 0 24 24">
                   <rect x="5" y="3" width="5" height="18" rx="1.5" fill="currentColor" />
                   <rect x="14" y="3" width="5" height="18" rx="1.5" fill="currentColor" />
@@ -171,7 +187,7 @@
           </button>
         </Tooltip>
 
-        <TimerFooter snap={state} />
+        <TimerFooter {snap} />
       </div>
     {/if}
   </div>
@@ -182,6 +198,9 @@
 </div>
 
 <style>
+  .active-task { max-width: 260px; color: var(--color-foreground); font-size: .8rem; text-align: center; }
+  .active-task strong { display: block; color: var(--color-focus-round); margin-bottom: 4px; }
+  .active-task span { display: -webkit-box; line-clamp: 2; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
   .timer-outer {
     display: flex;
     flex-direction: column;

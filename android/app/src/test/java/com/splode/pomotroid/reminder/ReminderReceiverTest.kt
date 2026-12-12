@@ -70,7 +70,7 @@ class ReminderReceiverTest {
             app.settingsStore.setInt("reminder_interval_mins", 1)
         }
         app.timerEngine.start()
-        runBlocking { app.timerEngine.confirmFocusTask("Task") }
+        runBlocking { app.timerEngine.confirmFocusTask("Task", "ABC-123") }
         app.timerEngine.pause()
         val first = shadowOf(shadowOf(alarms).scheduledAlarms.single().operation).savedIntent
         while (shadowOf(app).nextStartedActivity != null) { }
@@ -91,7 +91,7 @@ class ReminderReceiverTest {
     @Test
     fun pausedWorkSnoozeSuppressesPopupAndKeepsPauseAlarmForAfterQuietPeriod() {
         app.timerEngine.start()
-        runBlocking { app.timerEngine.confirmFocusTask("Task") }
+        runBlocking { app.timerEngine.confirmFocusTask("Task", "ABC-123") }
         app.timerEngine.pause()
         val first = shadowOf(shadowOf(alarms).scheduledAlarms.single().operation).savedIntent
         while (shadowOf(app).nextStartedActivity != null) { }

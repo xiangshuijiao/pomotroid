@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone)]
 pub enum TimerCommand {
     Start,
+    StartFrom { elapsed_secs: u32 },
     Pause,
     Resume,
     Reset,
@@ -120,6 +121,14 @@ fn run_loop(
                         start: Instant::now(),
                         elapsed_at_start: 0,
                         ticks: 0,
+                    }))
+                }
+                Ok(TimerCommand::StartFrom { elapsed_secs: initial }) => {
+                    elapsed_secs = initial.min(total_secs.saturating_sub(1));
+                    let _ = event_tx.send(TimerEvent::Started { total_secs });
+                    let _ = event_tx.send(TimerEvent::Tick { elapsed_secs, total_secs });
+                    Transition::To(Phase::Running(RunningSegment {
+                        start: Instant::now(), elapsed_at_start: elapsed_secs, ticks: 0,
                     }))
                 }
                 Ok(TimerCommand::Reconfigure { duration_secs: d }) => {
@@ -263,6 +272,19 @@ mod tests {
 
     /// Short tick used by all tests so the suite runs in < 1 s total.
     const TICK: Duration = Duration::from_millis(20);
+
+    #[test]
+    fn confirmed_focus_counts_submission_delay_without_extending_round() {
+        let (handle, rx) = spawn(5, TICK);
+        handle.send(TimerCommand::StartFrom { elapsed_secs: 3 });
+        let events = collect_until_complete(&rx, Duration::from_secs(1));
+        let elapsed: Vec<_> = events.iter().filter_map(|event| match event {
+            TimerEvent::Tick { elapsed_secs, .. } => Some(*elapsed_secs), _ => None,
+        }).collect();
+        assert_eq!(elapsed, vec![3, 4, 5]);
+        assert!(events.iter().any(|event| matches!(event, TimerEvent::Complete { skipped: false })));
+        handle.send(TimerCommand::Shutdown);
+    }
 
     fn drain(rx: &Receiver<TimerEvent>) -> Vec<TimerEvent> {
         let mut events = Vec::new();

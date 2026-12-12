@@ -86,6 +86,12 @@ fun TimerScreen(
             accent = accent,
         )
 
+        if (state.roundType == RoundType.WORK && (state.isRunning || state.isPaused) && state.focusTask.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            Text("${state.focusIssue} · ${state.focusTask}", color = c.foreground, fontSize = 14.sp,
+                maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
+
         Spacer(Modifier.height(36.dp))
 
         Row(

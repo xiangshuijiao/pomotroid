@@ -33,6 +33,8 @@ data class TimerState(
     val sessionId: Long = -1,
     /** 本轮开始时的 Unix 秒，用于写入 sessions.started_at。 */
     val startedAtEpoch: Long = 0,
+    val focusTask: String = "",
+    val focusIssue: String = "",
 ) {
     val remainingSecs: Int get() = (totalSecs - elapsedSecs).coerceAtLeast(0)
     val progress: Float get() = if (totalSecs <= 0) 0f else (elapsedSecs.toFloat() / totalSecs).coerceIn(0f, 1f)

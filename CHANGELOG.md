@@ -14,6 +14,12 @@
 
 ### Features
 
+- Center the required focus dialog explicitly despite the global CSS margin reset, including fullscreen reminder starts. Match reminder card styling, theme-aware input fields and rounded primary/secondary buttons; small windows scroll without losing access to actions.
+
+- 1.12.1: Restyle Jira/Tempo settings using the existing theme-aware settings rows and switches on both platforms. Worklogs now use configured focus time plus short-break time instead of a fixed 30 minutes. Automatically resolve the author using Jira `/rest/api/3/myself`; no manual Account ID is required. Show the confirmed active issue/task on the timer screen. Add desktop floating-ball Statistics menu access (already present on Android). Correct Crimson White's red-only round palette to red focus, green short break and blue long break.
+
+- Desktop and Android: require a Jira issue key/numeric issueId and focus description before every new work session, reusing previous entries, including reminder and floating-ball starts. Optional Tempo Cloud v4 integration submits a worklog at confirmation time for configured focus time plus short-break time; failures warn without blocking by default, with a strict success-before-start option. Personal credentials remain local (not COS-synced). A durable journal prevents duplicate POSTs after ambiguous failures; manually verify Tempo before clearing the lock. Pause/reset does not change submitted worklogs.
+
 - Add the same `reminder_paused_start_new_work` setting on desktop and Android, enabled by default. Pause-reminder starts confirm Top1 and start a fresh focus from zero; disabling the setting resumes the current timer without another Top1 prompt.
 - Require confirmation of a non-blank Top1 task before every new focus on desktop and Android. Prefill the last confirmed task from local persistent storage. Timer, floating-ball, tray/shortcut, automatic-work and strong-reminder start paths are gated centrally; cancellation leaves the timer and reminder unchanged. Regular pause/resume and break starts do not prompt.
 

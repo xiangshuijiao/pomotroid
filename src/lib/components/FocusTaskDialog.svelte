@@ -2,20 +2,27 @@
   import { onMount } from 'svelte';
   import { error as logError } from '@tauri-apps/plugin-log';
   import {
-    getFocusTask, confirmFocusTask, cancelFocusTask, onFocusTaskRequired,
+    getFocusTask,
+    confirmFocusTask,
+    cancelFocusTask,
+    onFocusTaskRequired,
     type FocusTaskSnapshot,
   } from '$lib/ipc';
   import * as m from '$paraglide/messages.js';
 
   let dialog: HTMLDialogElement;
   let task = $state('');
+  let issue = $state('');
+  let warning = $state('');
   let busy = $state(false);
   let failure = $state('');
 
   function update(state: FocusTaskSnapshot) {
     if (state.required) {
       if (!dialog.open) {
+        warning = '';
         task = state.task;
+        issue = state.issue;
         failure = '';
         dialog.showModal();
       }
@@ -30,7 +37,10 @@
     void (async () => {
       try {
         const cleanup = await onFocusTaskRequired(update);
-        if (disposed) { cleanup(); return; }
+        if (disposed) {
+          cleanup();
+          return;
+        }
         unlisten = cleanup;
         const state = await getFocusTask();
         if (!disposed) update(state);
@@ -38,16 +48,21 @@
         await logError(`[focus] failed to initialize prompt: ${e}`);
       }
     })();
-    return () => { disposed = true; unlisten?.(); };
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   });
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (busy || !task.trim()) return;
+    if (busy || !task.trim() || !issue.trim()) return;
     busy = true;
     failure = '';
     try {
-      await confirmFocusTask(task);
+      const result = await confirmFocusTask(task, issue);
+      warning = result.warning ?? '';
+      dialog.close();
     } catch (e) {
       failure = String(e);
       await logError(`[focus] cannot start focus: ${e}`);
@@ -74,32 +89,143 @@
     <p>{m.focus_task_hint()}</p>
     <label for="focus-top1">{m.focus_task_label()}</label>
     <input id="focus-top1" bind:value={task} required disabled={busy} autocomplete="off" />
+    <label for="focus-jira">{m.tempo_issue_label()}</label>
+    <input
+      id="focus-jira"
+      bind:value={issue}
+      required
+      disabled={busy}
+      autocomplete="off"
+      placeholder="ABC-123 / 123456"
+    />
     {#if failure}<p role="alert" class="failure">{failure}</p>{/if}
     <div class="actions">
-      <button type="button" disabled={busy} onclick={() => cancel()}>{m.focus_task_cancel()}</button>
-      <button type="submit" disabled={busy || !task.trim()}>{m.focus_task_start()}</button>
+      <button type="button" disabled={busy} onclick={() => cancel()}>{m.focus_task_cancel()}</button
+      >
+      <button type="submit" disabled={busy || !task.trim() || !issue.trim()}
+        >{busy ? m.tempo_submitting() : m.focus_task_start()}</button
+      >
     </div>
   </form>
 </dialog>
+{#if warning}
+  <div class="tempo-warning" role="alert">
+    <p>{m.tempo_failed_continuing()}: {warning}</p>
+    <button
+      onclick={() => {
+        warning = '';
+      }}>{m.focus_task_cancel()}</button
+    >
+  </div>
+{/if}
 
 <style>
   dialog {
+    position: fixed;
+    inset: 0;
+    margin: auto;
     width: min(420px, calc(100vw - 32px));
+    height: fit-content;
     max-height: calc(100vh - 32px);
+    overflow: auto;
     box-sizing: border-box;
-    border: 1px solid var(--color-foreground);
-    border-radius: 16px;
-    padding: 24px;
+    border: 1px solid var(--color-separator);
+    border-radius: 24px;
+    padding: 28px;
+    background: var(--color-background);
+    color: var(--color-foreground);
+    box-shadow: 0 24px 80px rgba(0, 0, 0, 0.35);
+  }
+  dialog::backdrop {
+    background: radial-gradient(
+      circle at 50% 30%,
+      color-mix(in oklch, var(--color-focus-round) 22%, transparent),
+      rgba(0, 0, 0, 0.72)
+    );
+    backdrop-filter: blur(6px);
+  }
+  h2 {
+    margin: 0 0 12px;
+    font-size: 1.25rem;
+    font-weight: 800;
+    color: var(--color-focus-round);
+    text-align: center;
+  }
+  p {
+    font-size: 0.82rem;
+    line-height: 1.6;
+    margin-bottom: 20px;
+    opacity: 0.75;
+  }
+  label {
+    display: block;
+    margin-bottom: 8px;
+    font-size: 0.82rem;
+    font-weight: 600;
+  }
+  input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 10px 12px;
+    border: 1px solid var(--color-separator);
+    border-radius: 10px;
+    background: color-mix(in oklch, var(--color-foreground) 4%, transparent);
+    color: var(--color-foreground);
+    font: inherit;
+    font-size: 0.85rem;
+    margin-bottom: 16px;
+  }
+  input:focus {
+    outline: 2px solid var(--color-focus-round);
+    outline-offset: 2px;
+  }
+  .actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 12px;
+    margin-top: 20px;
+  }
+  button {
+    padding: 10px 16px;
+    font: inherit;
+    font-size: 0.85rem;
+    font-weight: 600;
+    border: 1px solid var(--color-separator);
+    border-radius: 22px;
+    background: none;
+    color: var(--color-foreground);
+    cursor: pointer;
+  }
+  button[type='submit'] {
+    background: var(--color-focus-round);
+    border-color: var(--color-focus-round);
+    color: var(--color-background);
+  }
+  button:hover:not(:disabled) {
+    filter: brightness(1.1);
+  }
+  button:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .failure {
+    color: var(--color-focus-round);
+  }
+  @media (max-width: 360px), (max-height: 400px) {
+    dialog {
+      padding: 16px;
+    }
+    p {
+      margin-bottom: 12px;
+    }
+  }
+  .tempo-warning {
+    position: fixed;
+    inset: 48px 12px auto;
+    z-index: 1000;
+    padding: 12px;
+    border: 1px solid var(--color-focus-round);
     background: var(--color-background);
     color: var(--color-foreground);
   }
-  dialog::backdrop { background: #0009; }
-  h2 { margin: 0 0 12px; font-size: 20px; }
-  p { font-size: 14px; line-height: 1.5; }
-  label { display: block; margin-bottom: 8px; }
-  input { width: 100%; box-sizing: border-box; padding: 10px; font: inherit; }
-  .actions { display: flex; justify-content: flex-end; gap: 12px; margin-top: 20px; }
-  button { padding: 10px 16px; font: inherit; cursor: pointer; }
-  button:disabled { opacity: 0.5; cursor: default; }
-  .failure { color: var(--color-focus-round); }
 </style>

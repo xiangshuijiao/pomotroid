@@ -7,6 +7,9 @@ import com.splode.pomotroid.data.Db
 import com.splode.pomotroid.reminder.ReminderScheduler
 import com.splode.pomotroid.settings.Settings
 import com.splode.pomotroid.settings.SettingsStore
+import com.splode.pomotroid.tempo.TempoClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -30,7 +33,7 @@ class TimerEngine(
     private val _state = MutableStateFlow(TimerState())
     val state: StateFlow<TimerState> = _state.asStateFlow()
 
-    data class FocusTaskRequest(val forceWork: Boolean)
+    data class FocusTaskRequest(val forceWork: Boolean, var startedAt: Long? = null)
     private val _focusTaskRequest = MutableStateFlow<FocusTaskRequest?>(null)
     val focusTaskRequest: StateFlow<FocusTaskRequest?> = _focusTaskRequest.asStateFlow()
 
@@ -46,6 +49,7 @@ class TimerEngine(
     private var pauseStartedAtMs: Long = 0
 
     private val completing = AtomicBoolean(false)
+    private val confirmingFocus = AtomicBoolean(false)
 
     /** 一轮自然结束时的回调（由 Service 注入，用于触发强提醒）。 */
     var onRoundCompleted: ((finished: RoundType, next: RoundType) -> Unit)? = null
@@ -120,35 +124,75 @@ class TimerEngine(
         _focusTaskRequest.value = null
     }
 
-    suspend fun confirmFocusTask(task: String) {
+    suspend fun confirmFocusTask(task: String, issue: String): String? {
         val normalized = task.trim()
         if (normalized.isEmpty()) {
             Log.w("TimerEngine", "Rejected empty Top1 task")
             throw IllegalArgumentException("请填写 Top1 要处理事项")
         }
-        val request = requireNotNull(_focusTaskRequest.value) { "没有等待确认的专注" }
-        val st = _state.value
-        require(request.forceWork || (!st.isRunning && !st.isPaused && st.roundType == RoundType.WORK)) {
-            "计时状态已改变，请重新开始"
-        }
-        SettingsStore(context).setString("focus_top1", normalized)
-        require(_focusTaskRequest.value === request) { "专注请求已取消，请重新开始" }
-        val current = _state.value
-        require(request.forceWork || (!current.isRunning && !current.isPaused && current.roundType == RoundType.WORK)) {
-            "计时状态已改变，请重新开始"
-        }
-        if (request.forceWork) forceStartWorkConfirmed() else startConfirmed()
-        _focusTaskRequest.value = null
+        val jiraIssue = TempoClient.validateIssue(issue)
+        check(confirmingFocus.compareAndSet(false, true)) { "正在提交专注工时，请等待" }
+        try {
+            val request = requireNotNull(_focusTaskRequest.value) { "没有等待确认的专注" }
+            val st = _state.value
+            require(request.forceWork || (!st.isRunning && !st.isPaused && st.roundType == RoundType.WORK)) {
+                "计时状态已改变，请重新开始"
+            }
+            SettingsStore(context).setString("focus_top1", normalized)
+            SettingsStore(context).setString("focus_jira_issue", jiraIssue)
+            val client = TempoClient(context)
+            val config = withContext(Dispatchers.IO) { client.loadConfig() }
+            val hasJournal = withContext(Dispatchers.IO) { client.hasJournal() }
+            val startedAt = if (hasJournal) request.startedAt ?: System.currentTimeMillis() / 1000
+                else System.currentTimeMillis() / 1000
+            request.startedAt = startedAt
+            var warning: String? = null
+            var worklogId: Long? = null
+            if (config.enabled || config.requireSuccess) {
+                try {
+                    worklogId = client.submit(config, normalized, jiraIssue, startedAt,
+                        Math.addExact(settings.timeWorkSecs, settings.timeShortBreakSecs))
+                } catch (e: java.io.IOException) {
+                    Log.w("TimerEngine", e.message ?: "Tempo submission failed")
+                    if (!withContext(Dispatchers.IO) { client.hasJournal() }) request.startedAt = null
+                    if (config.requireSuccess) throw e
+                    warning = e.message ?: "Tempo 提交失败"
+                } catch (e: IllegalArgumentException) {
+                    Log.w("TimerEngine", e.message ?: "Tempo configuration invalid")
+                    if (config.requireSuccess) throw e
+                    warning = e.message ?: "Tempo 配置无效"
+                }
+            }
+            require(_focusTaskRequest.value === request) { "专注请求已取消，请重新开始" }
+            val current = _state.value
+            require(request.forceWork || (!current.isRunning && !current.isPaused && current.roundType == RoundType.WORK)) {
+                "计时状态已改变，请重新开始"
+            }
+            require(System.currentTimeMillis() / 1000 - startedAt < settings.timeWorkSecs) {
+                "确认时间已超过专注时长，请取消并核对 Tempo 后重新开始"
+            }
+            if (request.forceWork) forceStartWorkConfirmed(startedAt) else startConfirmed(startedAt)
+            _state.value = _state.value.copy(focusTask = normalized, focusIssue = jiraIssue)
+            _focusTaskRequest.value = null
+            if (worklogId != null) {
+                try { withContext(Dispatchers.IO) { client.clearJournal() } }
+                catch (e: java.io.IOException) {
+                    Log.e("TimerEngine", "Failed to clear confirmed Tempo journal", e)
+                    warning = "工时已提交且计时已开始，但提交锁清理失败，请在设置核对"
+                }
+            }
+            return warning
+        } finally { confirmingFocus.set(false) }
     }
 
-    private fun startConfirmed() {
+    private fun startConfirmed(focusStartedAt: Long? = null) {
         val st = _state.value
         if (st.isRunning) return
 
         var sessionId = st.sessionId
         var startedAt = st.startedAtEpoch
         if (sessionId < 0) {
-            startedAt = System.currentTimeMillis() / 1000
+            startedAt = focusStartedAt ?: System.currentTimeMillis() / 1000
             sessionId = db.insertSession(startedAt, st.roundType.key, st.totalSecs)
         }
 
@@ -156,13 +200,16 @@ class TimerEngine(
         runStartedAtMs = android.os.SystemClock.elapsedRealtime()
         pausedAccumMs = 0
         pauseStartedAtMs = 0
-        baseElapsedSecs = st.elapsedSecs
+        baseElapsedSecs = if (focusStartedAt == null) st.elapsedSecs else
+            (System.currentTimeMillis() / 1000 - focusStartedAt).coerceAtLeast(0)
+                .coerceAtMost((st.totalSecs - 1).coerceAtLeast(0).toLong()).toInt()
 
         _state.value = st.copy(
             isRunning = true,
             isPaused = false,
             sessionId = sessionId,
             startedAtEpoch = startedAt,
+            elapsedSecs = baseElapsedSecs,
         )
         startTicking()
     }
@@ -248,7 +295,7 @@ class TimerEngine(
         requestFocusTask(forceWork = true)
     }
 
-    private fun forceStartWorkConfirmed() {
+    private fun forceStartWorkConfirmed(focusStartedAt: Long) {
         stopTicking()
         val st = _state.value
         if (st.sessionId >= 0) db.deleteSession(st.sessionId)
@@ -265,7 +312,7 @@ class TimerEngine(
             startedAtEpoch = 0,
         )
         baseElapsedSecs = 0
-        startConfirmed()
+        startConfirmed(focusStartedAt)
     }
 
     /** 进程重建后恢复运行中的计时（Service 重启时调用）。 */

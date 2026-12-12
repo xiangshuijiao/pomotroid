@@ -12,6 +12,7 @@ pub mod sync;
 pub mod themes;
 pub mod workday;
 pub mod timer;
+pub mod tempo;
 pub mod tray;
 pub mod websocket;
 
@@ -577,6 +578,9 @@ pub fn run() {
             focus::focus_task_get,
             focus::focus_task_confirm,
             focus::focus_task_cancel,
+            tempo::tempo_get_config,
+            tempo::tempo_set_config,
+            tempo::tempo_clear_submission,
             // Settings
             settings_get,
             settings_set,

@@ -28,12 +28,35 @@ export const getTimerState = () => invoke<TimerState>('timer_get_state');
 export interface FocusTaskSnapshot {
   required: boolean;
   task: string;
+  issue: string;
+  active_task: string;
+  active_issue: string;
 }
 export const getFocusTask = () => invoke<FocusTaskSnapshot>('focus_task_get');
-export const confirmFocusTask = (task: string) => invoke<void>('focus_task_confirm', { task });
+export interface FocusStartResult { warning: string | null; worklog_id: number | null; }
+export const confirmFocusTask = (task: string, issue: string) =>
+  invoke<FocusStartResult>('focus_task_confirm', { task, issue });
 export const cancelFocusTask = () => invoke<void>('focus_task_cancel');
 export const onFocusTaskRequired = (cb: (state: FocusTaskSnapshot) => void) =>
   listen<FocusTaskSnapshot>('focus:task-required', (event) => cb(event.payload));
+
+export interface TempoConfig {
+  enabled: boolean;
+  require_success: boolean;
+  account_id: string;
+  jira_url: string;
+  jira_email: string;
+  token: string;
+  jira_token: string;
+}
+export interface TempoConfigView extends Omit<TempoConfig, 'token' | 'jira_token'> {
+  has_token: boolean;
+  has_jira_token: boolean;
+  pending_submission: boolean;
+}
+export const getTempoConfig = () => invoke<TempoConfigView>('tempo_get_config');
+export const setTempoConfig = (config: TempoConfig) => invoke<void>('tempo_set_config', { config });
+export const clearTempoSubmission = () => invoke<void>('tempo_clear_submission');
 
 // --- Settings commands ---
 
@@ -82,6 +105,7 @@ export const floatingBallContextMenu = (labels: {
   skip: string;
   open: string;
   settings: string;
+  stats: string;
   toggleAot: string;
   hide: string;
   isRunning: boolean;
@@ -90,9 +114,9 @@ export const floatingBallContextMenu = (labels: {
 
 /** 原生右键菜单点击结果。 */
 export const onFloatingMenu = (
-  cb: (action: 'toggle' | 'reset' | 'skip' | 'open' | 'settings' | 'toggle-aot' | 'hide') => void
+  cb: (action: 'toggle' | 'reset' | 'skip' | 'open' | 'settings' | 'stats' | 'toggle-aot' | 'hide') => void
 ): Promise<UnlistenFn> =>
-  listen<'toggle' | 'reset' | 'skip' | 'open' | 'settings' | 'toggle-aot' | 'hide'>(
+  listen<'toggle' | 'reset' | 'skip' | 'open' | 'settings' | 'stats' | 'toggle-aot' | 'hide'>(
     'floating:menu',
     (e) => cb(e.payload)
   );

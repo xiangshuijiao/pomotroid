@@ -38,6 +38,38 @@ class TimerResetReminderTest {
     private lateinit var scope: CoroutineScope
     private lateinit var engine: TimerEngine
 
+    @Test
+    fun jiraIssueIsMandatoryEvenWhenTempoDisabled() {
+        engine.start()
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { engine.confirmFocusTask("Task", "") }
+        }
+        assertFalse(engine.state.value.isRunning)
+        assertNotNull(engine.focusTaskRequest.value)
+    }
+
+    @Test
+    fun tempoFailureDoesNotBlockDefaultModeButStrictModeKeepsPrompt() {
+        val client = com.splode.pomotroid.tempo.TempoClient(context)
+        client.saveConfig(com.splode.pomotroid.tempo.TempoConfig(enabled = true))
+        engine.start()
+        val warning = runBlocking { engine.confirmFocusTask("Task", "123") }
+        assertNotNull(warning)
+        assertTrue(engine.state.value.isRunning)
+        assertEquals("Task", engine.state.value.focusTask)
+        assertEquals("123", engine.state.value.focusIssue)
+        engine.reset()
+        client.saveConfig(com.splode.pomotroid.tempo.TempoConfig(enabled = true, requireSuccess = true))
+        engine.start()
+        assertThrows(java.io.IOException::class.java) {
+            runBlocking { engine.confirmFocusTask("Task", "123") }
+        }
+        assertFalse(engine.state.value.isRunning)
+        assertNotNull(engine.focusTaskRequest.value)
+        assertEquals("123", runBlocking { SettingsStore(context).flow.first().focusJiraIssue })
+        client.saveConfig(com.splode.pomotroid.tempo.TempoConfig())
+    }
+
     @Before
     fun setUp() {
         context = RuntimeEnvironment.getApplication()
@@ -112,7 +144,7 @@ class TimerResetReminderTest {
         engine.start()
         assertFalse(engine.state.value.isRunning)
         assertTrue(ReminderScheduler.isActive(context))
-        runBlocking { engine.confirmFocusTask("Test task") }
+        runBlocking { engine.confirmFocusTask("Test task", "ABC-123") }
 
         assertFalse(ReminderScheduler.isActive(context))
         val alarms = shadowOf(context.getSystemService(Context.ALARM_SERVICE) as AlarmManager)
@@ -128,7 +160,7 @@ class TimerResetReminderTest {
         assertFalse(engine.state.value.isRunning)
         assertEquals(-1L, engine.state.value.sessionId)
         assertThrows(IllegalArgumentException::class.java) {
-            runBlocking { engine.confirmFocusTask(" \t\n\u3000") }
+            runBlocking { engine.confirmFocusTask(" \t\n\u3000", "ABC-123") }
         }
         assertFalse(engine.state.value.isRunning)
         assertTrue(ReminderScheduler.isActive(context))
@@ -146,10 +178,10 @@ class TimerResetReminderTest {
         assertEquals(breakState, engine.state.value)
         assertTrue(requireNotNull(engine.focusTaskRequest.value).forceWork)
         assertThrows(IllegalArgumentException::class.java) {
-            runBlocking { engine.confirmFocusTask("") }
+            runBlocking { engine.confirmFocusTask("", "ABC-123") }
         }
         assertEquals(breakState, engine.state.value)
-        runBlocking { engine.confirmFocusTask("Next task") }
+        runBlocking { engine.confirmFocusTask("Next task", "ABC-123") }
         assertEquals(RoundType.WORK, engine.state.value.roundType)
         assertTrue(engine.state.value.isRunning)
     }
@@ -157,7 +189,7 @@ class TimerResetReminderTest {
     @Test
     fun confirmedTaskPersistsAndResumeDoesNotPromptAgain() {
         engine.start()
-        runBlocking { engine.confirmFocusTask("  Finish report  ") }
+        runBlocking { engine.confirmFocusTask("  Finish report  ", "ABC-123") }
         assertEquals("Finish report", runBlocking { SettingsStore(context).flow.first().focusTop1 })
         engine.pause()
         engine.toggle()
@@ -175,7 +207,7 @@ class TimerResetReminderTest {
     fun pauseSchedulesFirstStrongReminderAtConfiguredIntervalAndResumeCancelsIt() {
         engine.updateSettings(Settings(reminderIntervalMins = 1))
         engine.start()
-        runBlocking { engine.confirmFocusTask("Task") }
+        runBlocking { engine.confirmFocusTask("Task", "ABC-123") }
         ShadowSystemClock.advanceBy(Duration.ofSeconds(12))
         val before = System.currentTimeMillis()
         engine.pause()
@@ -200,7 +232,7 @@ class TimerResetReminderTest {
     @Test
     fun defaultPauseReminderStartRequiresTop1ThenStartsFromZero() {
         engine.start()
-        runBlocking { engine.confirmFocusTask("Original task") }
+        runBlocking { engine.confirmFocusTask("Original task", "ABC-123") }
         ShadowSystemClock.advanceBy(Duration.ofSeconds(12))
         engine.pause()
         val paused = engine.state.value
@@ -211,7 +243,7 @@ class TimerResetReminderTest {
         assertEquals(paused, engine.state.value)
         assertTrue(ReminderScheduler.isActive(context))
         engine.forceStartWork()
-        runBlocking { engine.confirmFocusTask("New task") }
+        runBlocking { engine.confirmFocusTask("New task", "ABC-123") }
         assertTrue(engine.state.value.isRunning)
         assertEquals(0, engine.state.value.elapsedSecs)
         assertTrue(engine.state.value.sessionId != paused.sessionId)
@@ -221,7 +253,7 @@ class TimerResetReminderTest {
     @Test
     fun persistedResumeModeKeepsCurrentProgressWithoutTop1Prompt() {
         engine.start()
-        runBlocking { engine.confirmFocusTask("Original task") }
+        runBlocking { engine.confirmFocusTask("Original task", "ABC-123") }
         runBlocking { SettingsStore(context).setBool("reminder_paused_start_new_work", false) }
         engine.updateSettings(runBlocking { SettingsStore(context).flow.first() })
         ShadowSystemClock.advanceBy(Duration.ofSeconds(12))
@@ -262,7 +294,7 @@ class TimerResetReminderTest {
     fun disabledRemindersStayDisabledWhilePaused() {
         engine.updateSettings(Settings(reminderEnabled = false))
         engine.start()
-        runBlocking { engine.confirmFocusTask("Task") }
+        runBlocking { engine.confirmFocusTask("Task", "ABC-123") }
         engine.pause()
         assertFalse(ReminderScheduler.isActive(context))
         assertTrue(shadowOf(context.getSystemService(Context.ALARM_SERVICE) as AlarmManager)

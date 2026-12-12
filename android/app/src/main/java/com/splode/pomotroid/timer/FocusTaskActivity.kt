@@ -3,6 +3,7 @@ package com.splode.pomotroid.timer
 import android.os.Bundle
 import android.database.sqlite.SQLiteException
 import android.util.Log
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
@@ -38,6 +39,7 @@ class FocusTaskActivity : ComponentActivity() {
         setContent {
             val pending by engine.focusTaskRequest.collectAsState()
             var task by rememberSaveable { mutableStateOf("") }
+            var issue by rememberSaveable { mutableStateOf("") }
             var loaded by rememberSaveable { mutableStateOf(false) }
             var busy by remember { mutableStateOf(false) }
             var error by remember { mutableStateOf("") }
@@ -49,7 +51,9 @@ class FocusTaskActivity : ComponentActivity() {
             LaunchedEffect(Unit) {
                 if (!loaded) {
                     try {
-                        task = SettingsStore(applicationContext).flow.first().focusTop1
+                        val settings = SettingsStore(applicationContext).flow.first()
+                        task = settings.focusTop1
+                        issue = settings.focusJiraIssue
                         loaded = true
                     } catch (e: IOException) {
                         Log.e("FocusTaskActivity", "Failed to read previous Top1 task", e)
@@ -74,17 +78,27 @@ class FocusTaskActivity : ComponentActivity() {
                                 enabled = loaded && !busy,
                                 modifier = Modifier.fillMaxWidth(),
                             )
+                            OutlinedTextField(
+                                value = issue,
+                                onValueChange = { issue = it },
+                                label = { Text("Jira 任务（必填：ABC-123 或数字 issueId）") },
+                                enabled = loaded && !busy,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                             if (error.isNotEmpty()) Text(error)
                         }
                     },
                     confirmButton = {
                         TextButton(
-                            enabled = loaded && !busy && task.trim().isNotEmpty(),
+                            enabled = loaded && !busy && task.trim().isNotEmpty() && issue.trim().isNotEmpty(),
                             onClick = {
                                 busy = true
                                 scope.launch {
                                     try {
-                                        engine.confirmFocusTask(task)
+                                        val warning = engine.confirmFocusTask(task, issue)
+                                        if (warning != null) Toast.makeText(
+                                            applicationContext, "计时已开始，但 Tempo 需要处理：$warning", Toast.LENGTH_LONG,
+                                        ).show()
                                         finish()
                                     } catch (e: IOException) {
                                         Log.e("FocusTaskActivity", "Failed to save Top1 task", e)
@@ -95,12 +109,15 @@ class FocusTaskActivity : ComponentActivity() {
                                     } catch (e: SQLiteException) {
                                         Log.e("FocusTaskActivity", "Failed to start focus session", e)
                                         error = "开始专注失败：${e.localizedMessage}"
+                                    } catch (e: IllegalStateException) {
+                                        Log.w("FocusTaskActivity", "Focus submission is in progress")
+                                        error = e.localizedMessage ?: "请等待提交完成"
                                     } finally {
                                         busy = false
                                     }
                                 }
                             },
-                        ) { Text("开始专注") }
+                        ) { Text(if (busy) "正在提交…" else "开始专注") }
                     },
                     dismissButton = {
                         TextButton(enabled = !busy, onClick = {

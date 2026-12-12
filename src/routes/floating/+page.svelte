@@ -25,7 +25,7 @@
     floatingBallContextMenu,
     onFloatingMenu,
   } from '$lib/ipc';
-  import { openSettingsWindow } from '$lib/utils/windows';
+  import { openSettingsWindow, openStatsWindow } from '$lib/utils/windows';
   import { settings } from '$lib/stores/settings';
   import { timerState } from '$lib/stores/timer';
   import { applyTheme } from '$lib/stores/theme';
@@ -112,6 +112,7 @@
         skip: m.floating_ball_menu_skip(),
         open: m.floating_ball_menu_open(),
         settings: m.floating_ball_menu_settings(),
+        stats: m.stats_title(),
         toggleAot: m.floating_ball_menu_toggle_aot(),
         hide: m.floating_ball_menu_hide(),
         isRunning: snap.is_running,
@@ -256,6 +257,7 @@
       else if (action === 'skip') void handleSkip();
       else if (action === 'open') void handleOpen();
       else if (action === 'settings') void handleSettings();
+      else if (action === 'stats') void openStatsWindow().catch((e) => console.error('[floating] stats window failed', e));
       else if (action === 'toggle-aot') void handleToggleAot();
       else if (action === 'hide') void handleHide();
     }).then((fn) => cleanups.push(fn));

@@ -259,16 +259,16 @@ pub fn settings_reset_defaults(
     app: AppHandle,
 ) -> Result<Settings, String> {
     log::info!("[settings] reset to defaults");
+    crate::focus::reset_task(&app)?;
     let new_settings = {
         let conn = db.lock().map_err(|e| e.to_string())?;
-        // Delete all rows so seed_defaults can insert fresh defaults.
-        conn.execute("DELETE FROM settings", [])
+        // Tempo credentials and uncertain submissions are independent of timer defaults.
+        conn.execute("DELETE FROM settings WHERE key NOT IN ('tempo_local_config', 'tempo_submission_journal')", [])
             .map_err(|e| e.to_string())?;
         settings::seed_defaults(&conn).map_err(|e| e.to_string())?;
         settings::load(&conn).map_err(|e| e.to_string())?
     };
 
-    crate::focus::reset_task(&app)?;
     timer.apply_settings(new_settings.clone());
     if let Some(state) = app.try_state::<crate::settings::SettingsState>() {
         *state.lock().unwrap() = new_settings.clone();
@@ -439,6 +439,7 @@ pub fn floating_ball_context_menu(
     skip: String,
     open: String,
     settings: String,
+    stats: String,
     toggle_aot: String,
     hide: String,
     is_running: bool,
@@ -453,6 +454,7 @@ pub fn floating_ball_context_menu(
             skip,
             open,
             settings,
+            stats,
             toggle_aot,
             hide,
         },

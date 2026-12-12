@@ -23,6 +23,7 @@ pub const MENU_RESET: &str = "floating-reset";
 pub const MENU_SKIP: &str = "floating-skip";
 pub const MENU_OPEN: &str = "floating-open";
 pub const MENU_SETTINGS: &str = "floating-settings";
+pub const MENU_STATS: &str = "floating-stats";
 pub const MENU_TOGGLE_AOT: &str = "floating-toggle-aot";
 pub const MENU_HIDE: &str = "floating-hide";
 
@@ -34,6 +35,7 @@ pub struct MenuLabels {
     pub skip: String,
     pub open: String,
     pub settings: String,
+    pub stats: String,
     pub toggle_aot: String,
     pub hide: String,
 }
@@ -60,13 +62,14 @@ pub fn show_context_menu(
     let sep1 = PredefinedMenuItem::separator(app)?;
     let open = MenuItem::with_id(app, MENU_OPEN, &labels.open, true, None::<&str>)?;
     let settings = MenuItem::with_id(app, MENU_SETTINGS, &labels.settings, true, None::<&str>)?;
+    let stats = MenuItem::with_id(app, MENU_STATS, &labels.stats, true, None::<&str>)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let aot = MenuItem::with_id(app, MENU_TOGGLE_AOT, &labels.toggle_aot, true, None::<&str>)?;
     let hide = MenuItem::with_id(app, MENU_HIDE, &labels.hide, true, None::<&str>)?;
 
     let menu = Menu::with_items(
         app,
-        &[&toggle, &reset, &skip, &sep1, &open, &settings, &sep2, &aot, &hide],
+        &[&toggle, &reset, &skip, &sep1, &open, &settings, &stats, &sep2, &aot, &hide],
     )?;
     let _ = always_on_top;
     menu.popup(win.as_ref().window())
@@ -80,6 +83,7 @@ pub fn handle_menu_event(app: &AppHandle, id: &str) {
         MENU_SKIP => "skip",
         MENU_OPEN => "open",
         MENU_SETTINGS => "settings",
+        MENU_STATS => "stats",
         MENU_TOGGLE_AOT => "toggle-aot",
         MENU_HIDE => "hide",
         _ => return,

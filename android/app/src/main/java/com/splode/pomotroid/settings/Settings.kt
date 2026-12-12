@@ -78,6 +78,7 @@ data class Settings(
     /** 下一个番茄永远需要手动开始，此开关仅用于显式声明该约束。 */
     val requireManualWork: Boolean = true,
     val focusTop1: String = "",
+    val focusJiraIssue: String = "",
     val shortBreaksEnabled: Boolean = true,
     val longBreaksEnabled: Boolean = true,
     /** 表盘样式：true = 倒计时（弧从满到空），false = 正计时（弧从空到满）。 */
@@ -135,6 +136,7 @@ class SettingsStore(private val context: Context) {
             autoStartBreak = p[K.autoStartBreak] ?: true,
             requireManualWork = p[K.requireManualWork] ?: true,
             focusTop1 = p[K.focusTop1] ?: "",
+            focusJiraIssue = p[K.focusJiraIssue] ?: "",
             shortBreaksEnabled = p[K.shortBreaksEnabled] ?: true,
             longBreaksEnabled = p[K.longBreaksEnabled] ?: true,
             dialCountdown = p[K.dialCountdown] ?: true,
@@ -191,6 +193,7 @@ class SettingsStore(private val context: Context) {
         val autoStartBreak = booleanPreferencesKey("auto_start_break")
         val requireManualWork = booleanPreferencesKey("require_manual_work")
         val focusTop1 = stringPreferencesKey("focus_top1")
+        val focusJiraIssue = stringPreferencesKey("focus_jira_issue")
         val shortBreaksEnabled = booleanPreferencesKey("short_breaks_enabled")
         val longBreaksEnabled = booleanPreferencesKey("long_breaks_enabled")
         val dialCountdown = booleanPreferencesKey("dial_countdown")

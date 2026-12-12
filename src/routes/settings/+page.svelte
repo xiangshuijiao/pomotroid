@@ -18,10 +18,11 @@
   import ShortcutsSection from '$lib/components/settings/sections/ShortcutsSection.svelte';
   import SystemSection from '$lib/components/settings/sections/SystemSection.svelte';
   import AboutSection from '$lib/components/settings/sections/AboutSection.svelte';
+  import TempoSection from '$lib/components/settings/sections/TempoSection.svelte';
 
   import * as m from '$paraglide/messages.js';
 
-  type Section = 'timer' | 'appearance' | 'notifications' | 'shortcuts' | 'system' | 'about';
+  type Section = 'timer' | 'appearance' | 'notifications' | 'shortcuts' | 'system' | 'about' | 'tempo';
 
   const SECTIONS: { id: Section; label: () => string }[] = [
     { id: 'timer', label: m.nav_timer },
@@ -29,6 +30,7 @@
     { id: 'notifications', label: m.nav_notifications },
     { id: 'shortcuts', label: m.nav_shortcuts },
     { id: 'system', label: m.nav_system },
+    { id: 'tempo', label: () => 'Jira / Tempo' },
     { id: 'about', label: m.nav_about },
   ];
 
@@ -167,6 +169,8 @@
         <SystemSection />
       {:else if active === 'about'}
         <AboutSection />
+      {:else if active === 'tempo'}
+        <TempoSection />
       {/if}
     </main>
   </div>
