@@ -1,4 +1,9 @@
 {
+  "jira_search_mine": "Find my unfinished tasks",
+  "jira_search_loading": "Searching Jira…",
+  "jira_search_hint": "Assigned to you and not Done, most recently updated first. Click a task to fill its issue key; your focus description is unchanged.",
+  "jira_search_empty": "No unfinished tasks assigned to you were found.",
+  "jira_search_more": "Load more tasks",
   "tempo_issue_label": "Jira task (required: ABC-123 or numeric issueId)",
   "tempo_submitting": "Submitting…",
   "tempo_failed_continuing": "Timer started, but Tempo needs attention",

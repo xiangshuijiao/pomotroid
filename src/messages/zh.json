@@ -1,4 +1,9 @@
 {
+  "jira_search_mine": "查询我的未完成任务",
+  "jira_search_loading": "正在查询 Jira…",
+  "jira_search_hint": "仅显示经办人为自己且未完成的任务，按最近更新排序。点击选入任务号，专注内容保持不变。",
+  "jira_search_empty": "未找到经办人为自己的未完成任务。",
+  "jira_search_more": "加载更多任务",
   "tempo_issue_label": "Jira 任务（必填：ABC-123 或数字 issueId）",
   "tempo_submitting": "正在提交…",
   "tempo_failed_continuing": "计时已开始，但 Tempo 工时需要处理",

@@ -57,6 +57,96 @@ struct MyselfResponse {
     account_id: String,
 }
 
+#[derive(Serialize)]
+pub struct JiraIssue {
+    key: String,
+    summary: String,
+    status: String,
+}
+
+#[derive(Serialize)]
+pub struct JiraIssuePage {
+    issues: Vec<JiraIssue>,
+    next_page_token: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JiraSearchResponse {
+    issues: Vec<JiraSearchIssue>,
+    next_page_token: Option<String>,
+    is_last: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct JiraSearchIssue {
+    key: String,
+    fields: JiraSearchFields,
+}
+
+#[derive(Deserialize)]
+struct JiraSearchFields {
+    summary: String,
+    status: JiraSearchStatus,
+}
+
+#[derive(Deserialize)]
+struct JiraSearchStatus {
+    name: String,
+}
+
+async fn search_my_issues_to(cfg: &TempoConfig, next_page_token: Option<&str>, jira_api: Option<&str>)
+    -> Result<JiraIssuePage, String>
+{
+    if cfg.jira_email.trim().is_empty() || cfg.jira_token.trim().is_empty() {
+        return Err("Configure Jira URL, email and Jira API Token in Jira / Tempo settings to search your tasks".into());
+    }
+    if next_page_token.is_some_and(|token| token.trim().is_empty()) {
+        return Err("Invalid Jira pagination token; search again".into());
+    }
+    let url = match jira_api {
+        Some(base) => format!("{base}/rest/api/3/search/jql"),
+        None => jira_base(&cfg.jira_url)?.join("rest/api/3/search/jql")
+            .map_err(|_| "Invalid Jira search URL")?.to_string(),
+    };
+    let client = Client::builder().redirect(Policy::none()).timeout(Duration::from_secs(20))
+        .build().map_err(|_| "Cannot initialize Jira connection")?;
+    let mut request = client.get(url)
+        .basic_auth(cfg.jira_email.trim(), Some(cfg.jira_token.trim()))
+        .header("Accept", "application/json")
+        .query(&[
+            ("jql", "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC"),
+            ("fields", "summary,status"),
+            ("maxResults", "50"),
+        ]);
+    if let Some(token) = next_page_token {
+        request = request.query(&[("nextPageToken", token)]);
+    }
+    let response = request.send().await
+        .map_err(|_| "Jira task search failed (network/timeout/TLS); you can still enter a task manually")?;
+    if response.status() != reqwest::StatusCode::OK {
+        return Err(format!("Jira task search failed (HTTP {}); check credentials and project permissions, or enter a task manually", response.status().as_u16()));
+    }
+    let result = response.json::<JiraSearchResponse>().await
+        .map_err(|_| "Jira returned an invalid task search response")?;
+    let next = if result.is_last == Some(true) { None } else { result.next_page_token };
+    if (result.is_last == Some(false) && next.is_none())
+        || next.as_deref().is_some_and(|token| token.trim().is_empty() || Some(token) == next_page_token)
+    {
+        return Err("Jira returned invalid pagination; search again".into());
+    }
+    let issues = result.issues.into_iter().map(|issue| {
+        let key = validate_issue(&issue.key).map_err(|_| "Jira returned an invalid task key")?;
+        let summary = issue.fields.summary.trim().to_string();
+        let status = issue.fields.status.name.trim().to_string();
+        if !key.contains('-') || summary.is_empty() || status.is_empty() {
+            return Err("Jira returned a task without a readable key, summary or status".into());
+        }
+        Ok(JiraIssue { key, summary, status })
+    }).collect::<Result<Vec<_>, String>>()?;
+    Ok(JiraIssuePage { issues, next_page_token: next })
+}
+
 async fn resolve_account(client: &Client, cfg: &TempoConfig, jira_api: Option<&str>) -> Result<String, String> {
     if cfg.jira_email.trim().is_empty() || cfg.jira_token.trim().is_empty() {
         return Err("Configure Jira URL, email and Jira API Token to identify your account automatically".into());
@@ -251,6 +341,12 @@ pub fn clear_journal(db: &DbState) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn jira_search_my_issues(db: State<'_, DbState>, next_page_token: Option<String>) -> Result<JiraIssuePage, String> {
+    let cfg = load_config(&db)?;
+    search_my_issues_to(&cfg, next_page_token.as_deref(), None).await
+}
+
+#[tauri::command]
 pub fn tempo_get_config(db: State<'_, DbState>) -> Result<TempoConfigView, String> {
     let cfg = load_config(&db)?;
     Ok(TempoConfigView {
@@ -278,6 +374,83 @@ pub fn tempo_clear_submission(app: tauri::AppHandle, db: State<'_, DbState>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn search_uses_current_user_unfinished_filter_and_returns_readable_paginated_tasks() {
+        use axum::{extract::Query, routing::get, Json, Router};
+        use std::collections::HashMap;
+        let app = Router::new().route("/rest/api/3/search/jql", get(
+            |headers: axum::http::HeaderMap, Query(query): Query<HashMap<String, String>>| async move {
+                assert_eq!(headers["authorization"], "Basic dXNlcjpqaXJh");
+                assert_eq!(query["jql"], "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC");
+                assert_eq!(query["fields"], "summary,status");
+                assert_eq!(query["maxResults"], "50");
+                if let Some(token) = query.get("nextPageToken") {
+                    assert_eq!(token, "page +/=?&");
+                    Json(serde_json::json!({"issues":[]}))
+                } else {
+                    Json(serde_json::json!({
+                        "issues":[{"key":"ABC-123","fields":{"summary":"修复任务选择功能","status":{"name":"In Progress"}}}],
+                        "isLast":false, "nextPageToken":"page +/=?&"
+                    }))
+                }
+            }
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        let cfg = TempoConfig { jira_email: "user".into(), jira_token: "jira".into(), ..Default::default() };
+        let first = search_my_issues_to(&cfg, None, Some(&api)).await.unwrap();
+        assert_eq!(first.issues[0].key, "ABC-123");
+        assert_eq!(first.issues[0].summary, "修复任务选择功能");
+        assert_eq!(first.issues[0].status, "In Progress");
+        assert_eq!(first.next_page_token.as_deref(), Some("page +/=?&"));
+        let last = search_my_issues_to(&cfg, first.next_page_token.as_deref(), Some(&api)).await.unwrap();
+        assert!(last.issues.is_empty());
+        assert!(last.next_page_token.is_none());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn search_reports_auth_redirect_invalid_response_and_pagination_without_leaking_body() {
+        use axum::{extract::Query, routing::get, Json, Router};
+        use std::{collections::HashMap, sync::{Arc, atomic::{AtomicUsize, Ordering}}};
+        let count = Arc::new(AtomicUsize::new(0));
+        let requests = count.clone();
+        let app = Router::new().route("/rest/api/3/search/jql", get(
+            move |Query(query): Query<HashMap<String, String>>| {
+                requests.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    let (status, body) = match query["nextPageToken"].as_str() {
+                        "denied" => (401, serde_json::json!({"error":"SECRET_BODY"})),
+                        "redirect" => (302, serde_json::json!({})),
+                        "invalid" => (200, serde_json::json!({"issues":"SECRET_BODY"})),
+                        "repeat" => (200, serde_json::json!({"issues":[],"isLast":false,"nextPageToken":"repeat"})),
+                        "missing" => (200, serde_json::json!({"issues":[],"isLast":false})),
+                        _ => (200, serde_json::json!({"issues":[{"key":"ABC-1","fields":{"summary":" ","status":{"name":"Open"}}}]})),
+                    };
+                    (axum::http::StatusCode::from_u16(status).unwrap(),
+                        [("location", "/rest/api/3/search/jql?nextPageToken=denied")], Json(body))
+                }
+            }
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        let cfg = TempoConfig { jira_email: "user".into(), jira_token: "jira".into(), ..Default::default() };
+        for (token, expected) in [
+            ("denied", "HTTP 401"), ("redirect", "HTTP 302"), ("invalid", "invalid task search"),
+            ("repeat", "pagination"), ("missing", "pagination"), ("unreadable", "readable"),
+        ] {
+            let error = search_my_issues_to(&cfg, Some(token), Some(&api)).await.err().unwrap();
+            assert!(error.contains(expected), "{error}");
+            assert!(!error.contains("SECRET_BODY"));
+        }
+        assert!(search_my_issues_to(&TempoConfig::default(), None, Some(&api)).await.is_err());
+        assert!(search_my_issues_to(&cfg, Some(""), Some(&api)).await.is_err());
+        assert_eq!(count.load(Ordering::SeqCst), 6);
+        server.abort();
+    }
 
     #[test]
     fn issue_is_required_and_accepts_key_or_positive_id() {

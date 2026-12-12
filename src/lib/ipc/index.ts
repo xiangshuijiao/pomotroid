@@ -57,6 +57,10 @@ export interface TempoConfigView extends Omit<TempoConfig, 'token' | 'jira_token
 export const getTempoConfig = () => invoke<TempoConfigView>('tempo_get_config');
 export const setTempoConfig = (config: TempoConfig) => invoke<void>('tempo_set_config', { config });
 export const clearTempoSubmission = () => invoke<void>('tempo_clear_submission');
+export interface JiraIssue { key: string; summary: string; status: string; }
+export interface JiraIssuePage { issues: JiraIssue[]; next_page_token: string | null; }
+export const searchMyJiraIssues = (nextPageToken: string | null = null) =>
+  invoke<JiraIssuePage>('jira_search_my_issues', { nextPageToken });
 
 // --- Settings commands ---
 

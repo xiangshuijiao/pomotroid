@@ -581,6 +581,7 @@ pub fn run() {
             tempo::tempo_get_config,
             tempo::tempo_set_config,
             tempo::tempo_clear_submission,
+            tempo::jira_search_my_issues,
             // Settings
             settings_get,
             settings_set,

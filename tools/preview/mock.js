@@ -391,6 +391,19 @@
           return null;
         case 'tempo_clear_submission':
           return null;
+        case 'jira_search_my_issues':
+          if (!tempoConfig.jira_url || !tempoConfig.jira_email || !tempoConfig.jira_token) {
+            throw new Error('Preview: configure Jira URL, email and Jira API Token; manual entry is still available');
+          }
+          return args.nextPageToken
+            ? { issues: [
+                { key: 'ABC-123', summary: '修复番茄钟提醒与任务记录', status: 'In Progress' },
+                { key: 'APP-82', summary: '优化安卓专注任务选择界面', status: 'To Do' },
+              ], next_page_token: null }
+            : { issues: [
+                { key: 'ABC-123', summary: '修复番茄钟提醒与任务记录', status: 'In Progress' },
+                { key: 'APP-81', summary: '完善 Jira 工时对接的错误提示与记录核对流程', status: 'To Do' },
+              ], next_page_token: 'preview-page2' };
 
         case 'timer_toggle':
           if (timer.is_running) {

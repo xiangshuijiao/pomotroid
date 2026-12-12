@@ -6,6 +6,8 @@
     confirmFocusTask,
     cancelFocusTask,
     onFocusTaskRequired,
+    searchMyJiraIssues,
+    type JiraIssue,
     type FocusTaskSnapshot,
   } from '$lib/ipc';
   import * as m from '$paraglide/messages.js';
@@ -16,10 +18,22 @@
   let warning = $state('');
   let busy = $state(false);
   let failure = $state('');
+  let choices = $state<JiraIssue[]>([]);
+  let nextPageToken = $state<string | null>(null);
+  let searching = $state(false);
+  let searched = $state(false);
+  let queryFailure = $state('');
+  let queryEpoch = 0;
 
   function update(state: FocusTaskSnapshot) {
     if (state.required) {
       if (!dialog.open) {
+        queryEpoch++;
+        choices = [];
+        nextPageToken = null;
+        searching = false;
+        searched = false;
+        queryFailure = '';
         warning = '';
         task = state.task;
         issue = state.issue;
@@ -27,6 +41,8 @@
         dialog.showModal();
       }
     } else if (dialog.open) {
+      queryEpoch++;
+      searching = false;
       dialog.close();
     }
   }
@@ -50,9 +66,43 @@
     })();
     return () => {
       disposed = true;
+      queryEpoch++;
       unlisten?.();
     };
   });
+
+  async function loadIssues(append = false) {
+    if (searching || busy) return;
+    const epoch = queryEpoch;
+    const token = append ? nextPageToken : null;
+    searching = true;
+    queryFailure = '';
+    if (!append) {
+      choices = [];
+      nextPageToken = null;
+      searched = false;
+    }
+    try {
+      const page = await searchMyJiraIssues(token);
+      if (epoch !== queryEpoch || !dialog.open) return;
+      const seen = new Set(choices.map((choice) => choice.key));
+      choices = [
+        ...choices,
+        ...page.issues.filter((choice) => {
+          if (seen.has(choice.key)) return false;
+          seen.add(choice.key);
+          return true;
+        }),
+      ];
+      nextPageToken = page.next_page_token;
+      searched = true;
+    } catch (e) {
+      if (epoch === queryEpoch && dialog.open) queryFailure = String(e);
+      await logError(`[focus] Jira task search failed: ${e}`);
+    } finally {
+      if (epoch === queryEpoch) searching = false;
+    }
+  }
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -98,6 +148,44 @@
       autocomplete="off"
       placeholder="ABC-123 / 123456"
     />
+    <div class="jira-picker">
+      <button type="button" disabled={busy || searching} onclick={() => loadIssues()}>
+        {searching ? m.jira_search_loading() : m.jira_search_mine()}
+      </button>
+      {#if queryFailure}<p role="alert" class="failure">{queryFailure}</p>{/if}
+      {#if choices.length}
+        <p class="picker-hint">{m.jira_search_hint()}</p>
+        <ul class="jira-choices" aria-label={m.jira_search_mine()}>
+          {#each choices as choice (choice.key)}
+            <li>
+              <button
+                type="button"
+                class="jira-choice"
+                class:selected={issue.trim().toUpperCase() === choice.key}
+                aria-pressed={issue.trim().toUpperCase() === choice.key}
+                disabled={busy}
+                title={choice.summary}
+                onclick={() => {
+                  issue = choice.key;
+                }}
+              >
+                <span class="choice-heading"
+                  ><strong>{choice.key}</strong><span>{choice.status}</span></span
+                >
+                <span class="choice-summary">{choice.summary}</span>
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {:else if searched && !nextPageToken && !searching}
+        <p class="picker-hint">{m.jira_search_empty()}</p>
+      {/if}
+      {#if nextPageToken}
+        <button type="button" disabled={busy || searching} onclick={() => loadIssues(true)}>
+          {m.jira_search_more()}
+        </button>
+      {/if}
+    </div>
     {#if failure}<p role="alert" class="failure">{failure}</p>{/if}
     <div class="actions">
       <button type="button" disabled={busy} onclick={() => cancel()}>{m.focus_task_cancel()}</button
@@ -210,6 +298,57 @@
   }
   .failure {
     color: var(--color-focus-round);
+  }
+  .jira-picker {
+    display: grid;
+    gap: 8px;
+  }
+  .jira-picker > button {
+    justify-self: start;
+    padding: 6px 12px;
+    font-size: 0.78rem;
+  }
+  .jira-picker p {
+    margin: 0;
+  }
+  .jira-choices {
+    list-style: none;
+    display: grid;
+    gap: 8px;
+    max-height: 220px;
+    overflow-y: auto;
+  }
+  .jira-choice {
+    width: 100%;
+    border-radius: 10px;
+    padding: 10px 12px;
+    text-align: left;
+    background: color-mix(in oklch, var(--color-foreground) 4%, transparent);
+  }
+  .jira-choice.selected {
+    border-color: var(--color-focus-round);
+  }
+  .choice-heading {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 4px 12px;
+    font-size: 0.75rem;
+  }
+  .choice-heading > span {
+    opacity: 0.7;
+    font-weight: 400;
+  }
+  .choice-summary {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    overflow: hidden;
+    margin-top: 6px;
+    font-weight: 400;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
   }
   @media (max-width: 360px), (max-height: 400px) {
     dialog {

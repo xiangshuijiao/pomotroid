@@ -14,6 +14,8 @@
 
 ### Features
 
+- 1.12.2: Add a paginated Jira task picker before focus starts on desktop and Android. Search issues assigned to the authenticated user with a non-Done status category using Jira Cloud's enhanced search API. Show readable issue keys, summaries and statuses; click to select without replacing the focus description. Keep manual entry, explicit error/empty states, and shared reminder/floating-ball start coverage. Searching does not submit Tempo worklogs.
+
 - Center the required focus dialog explicitly despite the global CSS margin reset, including fullscreen reminder starts. Match reminder card styling, theme-aware input fields and rounded primary/secondary buttons; small windows scroll without losing access to actions.
 
 - 1.12.1: Restyle Jira/Tempo settings using the existing theme-aware settings rows and switches on both platforms. Worklogs now use configured focus time plus short-break time instead of a fixed 30 minutes. Automatically resolve the author using Jira `/rest/api/3/myself`; no manual Account ID is required. Show the confirmed active issue/task on the timer screen. Add desktop floating-ball Statistics menu access (already present on Android). Correct Crimson White's red-only round palette to red focus, green short break and blue long break.

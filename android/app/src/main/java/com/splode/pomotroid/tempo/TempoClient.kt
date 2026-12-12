@@ -14,6 +14,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import java.net.URLEncoder
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -30,6 +31,25 @@ data class TempoConfig(
     val jiraEmail: String = "",
     val jiraToken: String = "",
 )
+
+data class JiraIssue(val key: String, val summary: String, val status: String)
+data class JiraIssuePage(val issues: List<JiraIssue>, val nextPageToken: String?)
+
+@Serializable
+private data class JiraSearchResponse(
+    val issues: List<JiraSearchIssue>,
+    val nextPageToken: String? = null,
+    val isLast: Boolean? = null,
+)
+
+@Serializable
+private data class JiraSearchIssue(val key: String, val fields: JiraSearchFields)
+
+@Serializable
+private data class JiraSearchFields(val summary: String, val status: JiraSearchStatus)
+
+@Serializable
+private data class JiraSearchStatus(val name: String)
 
 @Serializable
 internal data class TempoJournal(
@@ -99,6 +119,54 @@ class TempoClient(context: Context) {
         catch (e: kotlinx.serialization.SerializationException) {
             throw IOException("提交记录无效，请核对 Tempo 后解除提交锁", e)
         }
+    }
+
+    suspend fun searchMyIssues(nextPageToken: String? = null): JiraIssuePage =
+        withContext(Dispatchers.IO) { searchMyIssuesTo(loadConfig(), nextPageToken) }
+
+    internal suspend fun searchMyIssuesTo(config: TempoConfig, nextPageToken: String? = null,
+        jiraApi: String? = null): JiraIssuePage = withContext(Dispatchers.IO) {
+        if (config.jiraEmail.isBlank() || config.jiraToken.isBlank()) {
+            throw IOException("请在 Jira / Tempo 设置中配置 Jira 地址、邮箱及 API Token；仍可手动填写任务号")
+        }
+        if (nextPageToken != null && nextPageToken.isBlank()) {
+            throw IOException("Jira 分页标识无效，请重新查询")
+        }
+        val base = jiraApi ?: validateJiraUrl(config.jiraUrl).trimEnd('/')
+        val parameters = linkedMapOf(
+            "jql" to "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC",
+            "fields" to "summary,status",
+            "maxResults" to "50",
+        )
+        if (nextPageToken != null) parameters["nextPageToken"] = nextPageToken
+        val query = parameters.entries.joinToString("&") {
+            "${it.key}=${URLEncoder.encode(it.value, "UTF-8")}"
+        }
+        val basic = Base64.encodeToString(
+            "${config.jiraEmail.trim()}:${config.jiraToken.trim()}".toByteArray(Charsets.UTF_8), Base64.NO_WRAP,
+        )
+        val response = request("$base/rest/api/3/search/jql?$query", "GET", "Basic $basic", null)
+        if (response.first != 200) {
+            throw IOException("查询 Jira 任务失败（HTTP ${response.first}），请检查认证和项目权限；仍可手动填写任务号")
+        }
+        val result = try { json.decodeFromString<JiraSearchResponse>(response.second) }
+            catch (e: kotlinx.serialization.SerializationException) { throw IOException("Jira 任务查询响应无效") }
+        val next = if (result.isLast == true) null else result.nextPageToken
+        if ((result.isLast == false && next == null)
+            || (next != null && (next.isBlank() || next == nextPageToken))) {
+            throw IOException("Jira 返回的分页标识无效，请重新查询")
+        }
+        val issues = result.issues.map {
+            val key = try { validateIssue(it.key) }
+                catch (e: IllegalArgumentException) { throw IOException("Jira 返回的任务号无效") }
+            val summary = it.fields.summary.trim()
+            val status = it.fields.status.name.trim()
+            if (!key.contains('-') || summary.isEmpty() || status.isEmpty()) {
+                throw IOException("Jira 返回的任务缺少可读的任务号、摘要或状态")
+            }
+            JiraIssue(key, summary, status)
+        }
+        JiraIssuePage(issues, next)
     }
 
     suspend fun submit(config: TempoConfig, task: String, issue: String, startedAt: Long, durationSecs: Int): Long =
@@ -176,7 +244,7 @@ class TempoClient(context: Context) {
         } catch (e: IOException) {
             throw IOException(if (method == "POST")
                 "Tempo 连接失败，提交结果不确定；请核对 Tempo 后解除提交锁"
-                else "Jira 连接失败，尚未提交 Tempo 工时")
+                else "Jira 连接失败（网络、超时或 TLS）")
         } finally { connection.disconnect() }
     }
 
