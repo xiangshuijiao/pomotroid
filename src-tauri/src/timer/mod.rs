@@ -332,6 +332,14 @@ struct ListenContext {
     db: DbState,
 }
 
+fn record_started_session(db: &DbState, round_type: &str, total_secs: u32, elapsed_secs: u32)
+    -> rusqlite::Result<i64>
+{
+    let conn = db.lock().unwrap();
+    let started_at = queries::unix_now().saturating_sub(i64::from(elapsed_secs));
+    queries::insert_session_at(&conn, round_type, total_secs, started_at)
+}
+
 fn listen_events(
     app: AppHandle,
     event_rx: std::sync::mpsc::Receiver<TimerEvent>,
@@ -345,12 +353,19 @@ fn listen_events(
 
     while let Ok(event) = event_rx.recv() {
         match event {
-            TimerEvent::Started { total_secs } => {
-                log::info!("[timer] started total={total_secs}s");
+            TimerEvent::Started { total_secs, elapsed_secs } => {
+                log::info!("[timer] started total={total_secs}s elapsed={elapsed_secs}s");
                 {
                     let mut s = shared.lock().unwrap();
                     s.is_running = true;
                     s.is_paused = false;
+                    s.elapsed_secs = elapsed_secs;
+                }
+                let rt = sequence.lock().unwrap().current_round.as_str().to_string();
+                current_session_id = None;
+                match record_started_session(&db, &rt, total_secs, elapsed_secs) {
+                    Ok(id) => current_session_id = Some(id),
+                    Err(e) => log::error!("[timer] failed to record started session: {e}"),
                 }
                 // 只有真正开始下一个番茄才结束提醒窗口期�?
                 // 休息自动开始时也走这个事件，若在这里无条件结束提醒�?
@@ -381,22 +396,6 @@ fn listen_events(
                     serde_json::json!({ "elapsed_secs": elapsed_secs, "total_secs": total_secs }),
                 );
 
-                // --- Session recording: start on first tick of a new round ---
-                if elapsed_secs == 1 && current_session_id.is_none() {
-                    let rt = sequence.lock().unwrap().current_round.as_str().to_string();
-                    let total = {
-                        let seq = sequence.lock().unwrap();
-                        let s = settings.lock().unwrap();
-                        seq.current_duration_secs(&s)
-                    };
-                    if let Ok(conn) = db.lock() {
-                        match queries::insert_session(&conn, &rt, total) {
-                            Ok(id) => current_session_id = Some(id),
-                            Err(e) => log::error!("[timer] failed to record session: {e}"),
-                        }
-                    }
-                }
-
                 // --- Tick sound ---
                 let rt = sequence.lock().unwrap().current_round.as_str().to_string();
                 if let Some(audio) = app.try_state::<Arc<AudioManager>>() {
@@ -426,7 +425,9 @@ fn listen_events(
                 // --- Session recording: mark the completed round ---
                 if let Some(session_id) = current_session_id.take() {
                     if let Ok(conn) = db.lock() {
-                        let _ = queries::complete_session(&conn, session_id, !was_skipped);
+                        if let Err(e) = queries::complete_session(&conn, session_id, !was_skipped) {
+                            log::error!("[timer] failed to complete session {session_id}: {e}");
+                        }
                     }
                     // 一轮结束意味着数据有更新，触发云同步（未启用时内部直接返回�?
                     if let Some(state) = app.try_state::<DbState>() {
@@ -715,4 +716,72 @@ fn completed_today(db: &DbState) -> u32 {
     queries::get_daily_stats(&conn)
         .map(|s| s.rounds)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod recording_tests {
+    use super::*;
+
+    fn database() -> DbState {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::migrations::run(&conn).unwrap();
+        Arc::new(Mutex::new(conn))
+    }
+
+    #[test]
+    fn delayed_focus_starts_record_each_round_without_a_first_second_tick() {
+        let db = database();
+        let (handle, rx) = engine::spawn(5, Duration::from_millis(5));
+        for initial in [0, 1, 3, 4] {
+            handle.send(TimerCommand::StartFrom { elapsed_secs: initial });
+            let mut id = None;
+            loop {
+                match rx.recv_timeout(Duration::from_secs(2)).unwrap() {
+                    TimerEvent::Started { total_secs, elapsed_secs } => {
+                        id = Some(record_started_session(&db, "work", total_secs, elapsed_secs).unwrap());
+                        let start: i64 = db.lock().unwrap().query_row(
+                            "SELECT started_at FROM sessions WHERE id=?1", [id.unwrap()], |r| r.get(0),
+                        ).unwrap();
+                        assert!((queries::unix_now() - start - i64::from(initial)).abs() <= 1);
+                    }
+                    TimerEvent::Complete { skipped } => {
+                        queries::complete_session(&db.lock().unwrap(), id.unwrap(), !skipped).unwrap();
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        handle.send(TimerCommand::Shutdown);
+        assert_eq!(completed_today(&db), 4);
+        let conn = db.lock().unwrap();
+        assert_eq!(queries::get_all_time_stats(&conn).unwrap().total_work_sessions, 4);
+        assert_eq!(queries::get_daily_stats(&conn).unwrap().by_hour.iter().sum::<u32>(), 4);
+    }
+
+    #[test]
+    fn immediate_pause_resume_keeps_one_session_and_skip_reset_do_not_count() {
+        let db = database();
+        let (handle, rx) = engine::spawn(20, Duration::from_millis(50));
+        handle.send(TimerCommand::StartFrom { elapsed_secs: 3 });
+        let TimerEvent::Started { total_secs, elapsed_secs } = rx.recv_timeout(Duration::from_secs(2)).unwrap()
+            else { panic!("expected start"); };
+        let id = record_started_session(&db, "work", total_secs, elapsed_secs).unwrap();
+        handle.send(TimerCommand::Pause);
+        while !matches!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), TimerEvent::Paused { .. }) {}
+        handle.send(TimerCommand::Resume);
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), TimerEvent::Resumed { .. }));
+        handle.send(TimerCommand::Skip);
+        while !matches!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), TimerEvent::Complete { skipped: true }) {}
+        queries::complete_session(&db.lock().unwrap(), id, false).unwrap();
+        handle.send(TimerCommand::Start);
+        let TimerEvent::Started { total_secs, elapsed_secs } = rx.recv_timeout(Duration::from_secs(2)).unwrap()
+            else { panic!("expected new start"); };
+        record_started_session(&db, "work", total_secs, elapsed_secs).unwrap();
+        handle.send(TimerCommand::Reset);
+        while !matches!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), TimerEvent::Reset) {}
+        handle.send(TimerCommand::Shutdown);
+        assert_eq!(completed_today(&db), 0);
+        assert_eq!(queries::get_all_time_stats(&db.lock().unwrap()).unwrap().total_work_sessions, 2);
+    }
 }

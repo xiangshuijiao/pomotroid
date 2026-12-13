@@ -3287,7 +3287,7 @@ dependencies = [
 
 [[package]]
 name = "pomotroid"
-version = "1.12.2"
+version = "1.12.3"
 dependencies = [
  "axum",
  "base64 0.22.1",

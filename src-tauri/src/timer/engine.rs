@@ -36,7 +36,7 @@ pub enum TimerCommand {
 
 #[derive(Debug, Clone)]
 pub enum TimerEvent {
-    Started { total_secs: u32 },
+    Started { total_secs: u32, elapsed_secs: u32 },
     Tick { elapsed_secs: u32, total_secs: u32 },
     Complete { skipped: bool },
     Paused { elapsed_secs: u32 },
@@ -116,7 +116,7 @@ fn run_loop(
             Phase::Idle => match cmd_rx.recv() {
                 Ok(TimerCommand::Start) => {
                     elapsed_secs = 0;
-                    let _ = event_tx.send(TimerEvent::Started { total_secs });
+                    let _ = event_tx.send(TimerEvent::Started { total_secs, elapsed_secs });
                     Transition::To(Phase::Running(RunningSegment {
                         start: Instant::now(),
                         elapsed_at_start: 0,
@@ -125,7 +125,7 @@ fn run_loop(
                 }
                 Ok(TimerCommand::StartFrom { elapsed_secs: initial }) => {
                     elapsed_secs = initial.min(total_secs.saturating_sub(1));
-                    let _ = event_tx.send(TimerEvent::Started { total_secs });
+                    let _ = event_tx.send(TimerEvent::Started { total_secs, elapsed_secs });
                     let _ = event_tx.send(TimerEvent::Tick { elapsed_secs, total_secs });
                     Transition::To(Phase::Running(RunningSegment {
                         start: Instant::now(), elapsed_at_start: elapsed_secs, ticks: 0,

@@ -51,6 +51,8 @@ Paused work and break timers receive strong reminders after the configured remin
 
 ## Statistics
 
+Desktop and Android create the session record as soon as a round starts, including focus starts delayed by Jira/Tempo submission. Only naturally completed focus rounds count toward today's total; pause/resume does not create another session, and skipped/reset rounds do not count.
+
 Pomotroid tracks every completed session and surfaces the data across three views: a daily summary with an hourly breakdown, a weekly bar chart with streak tracking, and an all-time 52-week heatmap.
 
 <div align="center">

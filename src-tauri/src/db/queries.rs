@@ -12,7 +12,15 @@ pub fn insert_session(
     round_type: &str,
     duration_secs: u32,
 ) -> Result<i64> {
-    let started_at = unix_now();
+    insert_session_at(conn, round_type, duration_secs, unix_now())
+}
+
+pub fn insert_session_at(
+    conn: &Connection,
+    round_type: &str,
+    duration_secs: u32,
+    started_at: i64,
+) -> Result<i64> {
     conn.execute(
         "INSERT INTO sessions (started_at, round_type, duration_secs, completed, synced)
          VALUES (?1, ?2, ?3, 0, 0)",
@@ -420,7 +428,7 @@ pub fn compute_streak(days: &[String], today: &str) -> StreakInfo {
 // Helpers
 // ---------------------------------------------------------------------------
 
-fn unix_now() -> i64 {
+pub(crate) fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()

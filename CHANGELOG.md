@@ -2,6 +2,8 @@
 
 ### Reliability
 
+- 1.12.3: Record desktop sessions on the engine's Started event instead of requiring an elapsed==1 tick. Jira/Tempo confirmation delays can start focus past the first second, which previously lost entire completed sessions and undercounted daily/history statistics. Preserve the elapsed-offset start timestamp, record immediately even before pause/reset/skip, and report completion-write errors. Android already records on start and is unaffected.
+
 - Restart periodic strong reminders when work or break timers are paused, respecting the reminder interval and quiet/snooze settings. Resume cancels pause-only reminders while retaining work-completion reminders during breaks.
 - Move floating-window synchronization out of Windows native event handlers and serialize window creation to avoid WebView2 deadlocks and duplicate windows.
 - Read the in-memory close-to-tray policy instead of treating a database read failure as permission to exit; re-read floating settings after queued workers acquire the synchronization lock.
